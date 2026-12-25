@@ -1,7 +1,8 @@
 import { cloneDefaultShiftDefs, normalizeShiftCode } from './shifts.js';
 
-export const STORAGE_KEY = 'peilin_shift_hub_v1';
-export const SCHEMA_VERSION = 1;
+export const STORAGE_KEY = 'peilin_shift_hub_v2';
+export const LEGACY_V1_KEY = 'peilin_shift_hub_v1';
+export const SCHEMA_VERSION = 2;
 
 function createMemoryStorage() {
   const map = new Map();
@@ -19,13 +20,42 @@ export function getDefaultStorage() {
   return createMemoryStorage();
 }
 
+export function createPerson({
+  id = 'me',
+  name = '我',
+  role = 'primary', // 'primary' shows in top switcher; 'roster' only appears in day coworker roster
+  showAlarms = true,
+  months = {}
+} = {}) {
+  return {
+    id,
+    name: String(name || '未命名').trim().slice(0, 16) || '未命名',
+    role: role === 'roster' ? 'roster' : 'primary',
+    showAlarms: showAlarms !== false,
+    months
+  };
+}
+
 export function createInitialState() {
   return {
     schemaVersion: SCHEMA_VERSION,
+    calendarTheme: 'mineral', // 'mineral' (四色矿石) | 'ink' (黑白水墨)
+    activePersonId: 'me',
     shiftDefs: cloneDefaultShiftDefs(),
-    months: {},
+    people: [createPerson({ id: 'me', name: '我', role: 'primary', showAlarms: true })],
     weatherCache: null
   };
+}
+
+function sanitizeAlarms(alarms) {
+  if (!Array.isArray(alarms)) return [];
+  return alarms
+    .filter((a) => a && typeof a.time === 'string' && a.time.trim())
+    .slice(0, 4)
+    .map((a) => ({
+      label: typeof a.label === 'string' && a.label.trim() ? a.label.trim().slice(0, 8) : '闹钟',
+      time: a.time.trim().slice(0, 8)
+    }));
 }
 
 function sanitizeShiftDefs(defs) {
@@ -44,57 +74,128 @@ function sanitizeShiftDefs(defs) {
       label: typeof item.label === 'string' && item.label.trim() ? item.label.trim() : code,
       start: typeof item.start === 'string' ? item.start.trim() : '',
       end: typeof item.end === 'string' ? item.end.trim() : '',
-      type: ['day', 'night', 'off', 'leave'].includes(item.type) ? item.type : 'day'
+      type: ['morning', 'afternoon', 'day', 'night', 'off', 'leave'].includes(item.type)
+        ? item.type
+        : 'day',
+      alarms: sanitizeAlarms(item.alarms)
     });
   }
   return clean.length > 0 ? clean : cloneDefaultShiftDefs();
 }
 
-function sanitizeState(raw) {
+function sanitizeMonths(rawMonths) {
+  const months = {};
+  if (!rawMonths || typeof rawMonths !== 'object') return months;
+  for (const [monthKey, monthVal] of Object.entries(rawMonths)) {
+    if (!/^\d{4}-\d{2}$/.test(monthKey) || !monthVal || typeof monthVal !== 'object') {
+      continue;
+    }
+    const cleanDays = {};
+    const srcDays = monthVal.days && typeof monthVal.days === 'object' ? monthVal.days : {};
+    for (const [dayKey, entry] of Object.entries(srcDays)) {
+      const dayNum = Number(dayKey);
+      if (!Number.isInteger(dayNum) || dayNum < 1 || dayNum > 31) continue;
+      if (!entry || typeof entry !== 'object') continue;
+      const code = typeof entry.code === 'string' ? normalizeShiftCode(entry.code) : '';
+      const originalCode =
+        typeof entry.originalCode === 'string' ? normalizeShiftCode(entry.originalCode) : '';
+      const memo = typeof entry.memo === 'string' ? entry.memo.slice(0, 80) : '';
+      if (!code && !memo) continue;
+      cleanDays[String(dayNum)] = {
+        code,
+        originalCode: originalCode && originalCode !== code ? originalCode : '',
+        memo,
+        updatedAt: Number(entry.updatedAt) || Date.now()
+      };
+    }
+    months[monthKey] = { days: cleanDays };
+  }
+  return months;
+}
+
+function sanitizePeople(rawPeople) {
+  if (!Array.isArray(rawPeople) || rawPeople.length === 0) {
+    return [createPerson({ id: 'me', name: '我', role: 'primary', showAlarms: true })];
+  }
+  const seenIds = new Set();
+  const clean = [];
+  for (const p of rawPeople) {
+    if (!p || typeof p !== 'object') continue;
+    const id =
+      typeof p.id === 'string' && p.id.trim()
+        ? p.id.trim()
+        : `p_${clean.length + 1}`;
+    if (seenIds.has(id)) continue;
+    seenIds.add(id);
+    clean.push(
+      createPerson({
+        id,
+        name: p.name,
+        role: p.role,
+        showAlarms: p.showAlarms,
+        months: sanitizeMonths(p.months)
+      })
+    );
+  }
+  if (clean.length === 0) {
+    return [createPerson({ id: 'me', name: '我', role: 'primary', showAlarms: true })];
+  }
+  // Ensure at least one primary selectable person exists
+  if (!clean.some((p) => p.role === 'primary')) {
+    clean[0].role = 'primary';
+  }
+  return clean;
+}
+
+export function sanitizeState(raw) {
   const base = createInitialState();
   if (!raw || typeof raw !== 'object') return base;
 
-  const months = {};
-  if (raw.months && typeof raw.months === 'object') {
-    for (const [monthKey, monthVal] of Object.entries(raw.months)) {
-      if (!/^\d{4}-\d{2}$/.test(monthKey) || !monthVal || typeof monthVal !== 'object') {
-        continue;
-      }
-      const cleanDays = {};
-      const srcDays = monthVal.days && typeof monthVal.days === 'object' ? monthVal.days : {};
-      for (const [dayKey, entry] of Object.entries(srcDays)) {
-        const dayNum = Number(dayKey);
-        if (!Number.isInteger(dayNum) || dayNum < 1 || dayNum > 31) continue;
-        if (!entry || typeof entry !== 'object') continue;
-        const code = typeof entry.code === 'string' ? normalizeShiftCode(entry.code) : '';
-        const originalCode =
-          typeof entry.originalCode === 'string' ? normalizeShiftCode(entry.originalCode) : '';
-        const memo = typeof entry.memo === 'string' ? entry.memo.slice(0, 80) : '';
-        if (!code && !memo) continue;
-        cleanDays[String(dayNum)] = {
-          code,
-          originalCode: originalCode && originalCode !== code ? originalCode : '',
-          memo,
-          updatedAt: Number(entry.updatedAt) || Date.now()
-        };
-      }
-      months[monthKey] = { days: cleanDays };
-    }
+  // Migrate v1 single-user payload seamlessly into v2 multi-person structure
+  if (!Array.isArray(raw.people) && raw.months && typeof raw.months === 'object') {
+    return {
+      schemaVersion: SCHEMA_VERSION,
+      calendarTheme: 'mineral',
+      activePersonId: 'me',
+      shiftDefs: cloneDefaultShiftDefs(),
+      people: [
+        createPerson({
+          id: 'me',
+          name: '我',
+          role: 'primary',
+          showAlarms: true,
+          months: sanitizeMonths(raw.months)
+        })
+      ],
+      weatherCache: raw.weatherCache && typeof raw.weatherCache === 'object' ? raw.weatherCache : null
+    };
   }
+
+  const people = sanitizePeople(raw.people);
+  const activeExists = people.some((p) => p.id === raw.activePersonId && p.role === 'primary');
+  const firstPrimary = people.find((p) => p.role === 'primary') || people[0];
 
   return {
     schemaVersion: SCHEMA_VERSION,
+    calendarTheme: raw.calendarTheme === 'ink' ? 'ink' : 'mineral',
+    activePersonId: activeExists ? raw.activePersonId : firstPrimary.id,
     shiftDefs: sanitizeShiftDefs(raw.shiftDefs),
-    months,
+    people,
     weatherCache: raw.weatherCache && typeof raw.weatherCache === 'object' ? raw.weatherCache : null
   };
 }
 
 export function loadState(storage = getDefaultStorage()) {
   try {
-    const raw = storage.getItem(STORAGE_KEY);
-    if (!raw) return createInitialState();
-    return sanitizeState(JSON.parse(raw));
+    const rawV2 = storage.getItem(STORAGE_KEY);
+    if (rawV2) return sanitizeState(JSON.parse(rawV2));
+    const rawV1 = storage.getItem(LEGACY_V1_KEY);
+    if (rawV1) {
+      const migrated = sanitizeState(JSON.parse(rawV1));
+      saveState(migrated, storage);
+      return migrated;
+    }
+    return createInitialState();
   } catch {
     return createInitialState();
   }
@@ -105,23 +206,83 @@ export function saveState(state, storage = getDefaultStorage()) {
   try {
     storage.setItem(STORAGE_KEY, JSON.stringify(clean));
   } catch {
-    // Ignore quota errors cleanly so UI stays responsive.
+    // Ignore storage quota errors gracefully.
   }
   return clean;
 }
 
-export function getMonthDays(state, monthKey) {
-  return (state.months && state.months[monthKey] && state.months[monthKey].days) || {};
+export function getPersonById(state, personId) {
+  return (
+    state.people.find((p) => p.id === personId) ||
+    state.people.find((p) => p.id === state.activePersonId) ||
+    state.people[0]
+  );
 }
 
-export function setDayShift(state, monthKey, day, nextCode, options = {}) {
+export function getActivePerson(state) {
+  return getPersonById(state, state.activePersonId);
+}
+
+export function getPrimaryPeople(state) {
+  return state.people.filter((p) => p.role === 'primary');
+}
+
+export function upsertPerson(state, { id, name, role = 'primary', showAlarms = false }) {
+  const trimmedName = String(name || '').trim().slice(0, 16);
+  if (!trimmedName) return null;
+
+  const existing =
+    (id && state.people.find((p) => p.id === id)) ||
+    state.people.find((p) => p.name === trimmedName);
+
+  if (existing) {
+    existing.name = trimmedName;
+    existing.role = role === 'roster' ? 'roster' : 'primary';
+    existing.showAlarms = Boolean(showAlarms);
+    return existing;
+  }
+
+  const newId = `p_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  const person = createPerson({
+    id: newId,
+    name: trimmedName,
+    role,
+    showAlarms
+  });
+  state.people.push(person);
+  return person;
+}
+
+export function removePerson(state, personId) {
+  if (state.people.length <= 1) return false;
+  const idx = state.people.findIndex((p) => p.id === personId);
+  if (idx < 0) return false;
+  state.people.splice(idx, 1);
+  if (!state.people.some((p) => p.role === 'primary')) {
+    state.people[0].role = 'primary';
+  }
+  if (!state.people.some((p) => p.id === state.activePersonId && p.role === 'primary')) {
+    state.activePersonId = state.people.find((p) => p.role === 'primary').id;
+  }
+  return true;
+}
+
+export function getPersonMonthDays(state, personId, monthKey) {
+  const person = getPersonById(state, personId);
+  return (person && person.months && person.months[monthKey] && person.months[monthKey].days) || {};
+}
+
+export function setPersonDayShift(state, personId, monthKey, day, nextCode, options = {}) {
   const { isInitialImport = false, now = Date.now() } = options;
+  const person = getPersonById(state, personId);
+  if (!person) return state;
+
   const code = normalizeShiftCode(nextCode);
-  if (!state.months[monthKey]) {
-    state.months[monthKey] = { days: {} };
+  if (!person.months[monthKey]) {
+    person.months[monthKey] = { days: {} };
   }
   const key = String(day);
-  const prev = state.months[monthKey].days[key] || {
+  const prev = person.months[monthKey].days[key] || {
     code: '',
     originalCode: '',
     memo: '',
@@ -130,14 +291,14 @@ export function setDayShift(state, monthKey, day, nextCode, options = {}) {
 
   if (!code) {
     if (prev.memo) {
-      state.months[monthKey].days[key] = {
+      person.months[monthKey].days[key] = {
         code: '',
         originalCode: '',
         memo: prev.memo,
         updatedAt: now
       };
     } else {
-      delete state.months[monthKey].days[key];
+      delete person.months[monthKey].days[key];
     }
     return state;
   }
@@ -151,7 +312,7 @@ export function setDayShift(state, monthKey, day, nextCode, options = {}) {
     originalCode = '';
   }
 
-  state.months[monthKey].days[key] = {
+  person.months[monthKey].days[key] = {
     code,
     originalCode,
     memo: prev.memo || '',
@@ -160,13 +321,15 @@ export function setDayShift(state, monthKey, day, nextCode, options = {}) {
   return state;
 }
 
-export function setDayMemo(state, monthKey, day, memoText, now = Date.now()) {
+export function setPersonDayMemo(state, personId, monthKey, day, memoText, now = Date.now()) {
+  const person = getPersonById(state, personId);
+  if (!person) return state;
   const memo = String(memoText || '').trim().slice(0, 80);
-  if (!state.months[monthKey]) {
-    state.months[monthKey] = { days: {} };
+  if (!person.months[monthKey]) {
+    person.months[monthKey] = { days: {} };
   }
   const key = String(day);
-  const prev = state.months[monthKey].days[key] || {
+  const prev = person.months[monthKey].days[key] || {
     code: '',
     originalCode: '',
     memo: '',
@@ -174,11 +337,11 @@ export function setDayMemo(state, monthKey, day, memoText, now = Date.now()) {
   };
 
   if (!memo && !prev.code) {
-    delete state.months[monthKey].days[key];
+    delete person.months[monthKey].days[key];
     return state;
   }
 
-  state.months[monthKey].days[key] = {
+  person.months[monthKey].days[key] = {
     code: prev.code || '',
     originalCode: prev.originalCode || '',
     memo,
@@ -187,21 +350,24 @@ export function setDayMemo(state, monthKey, day, memoText, now = Date.now()) {
   return state;
 }
 
-export function bulkSetMonthShifts(state, monthKey, dayToCodeMap, now = Date.now()) {
-  if (!state.months[monthKey]) {
-    state.months[monthKey] = { days: {} };
+export function bulkSetPersonMonthShifts(state, personId, monthKey, dayToCodeMap, now = Date.now()) {
+  const person = getPersonById(state, personId);
+  if (!person) return state;
+  if (!person.months[monthKey]) {
+    person.months[monthKey] = { days: {} };
   }
   for (const [dayStr, code] of Object.entries(dayToCodeMap)) {
     const day = Number(dayStr);
     if (!Number.isInteger(day) || day < 1 || day > 31) continue;
-    setDayShift(state, monthKey, day, code, { isInitialImport: true, now });
+    setPersonDayShift(state, person.id, monthKey, day, code, { isInitialImport: true, now });
   }
   return state;
 }
 
-export function clearMonth(state, monthKey) {
-  if (state.months && state.months[monthKey]) {
-    delete state.months[monthKey];
+export function clearPersonMonth(state, personId, monthKey) {
+  const person = getPersonById(state, personId);
+  if (person && person.months && person.months[monthKey]) {
+    delete person.months[monthKey];
   }
   return state;
 }
@@ -210,8 +376,10 @@ export function exportBackupJson(state) {
   const payload = {
     schemaVersion: SCHEMA_VERSION,
     exportedAt: new Date().toISOString(),
+    calendarTheme: state.calendarTheme,
+    activePersonId: state.activePersonId,
     shiftDefs: state.shiftDefs,
-    months: state.months
+    people: state.people
   };
   return JSON.stringify(payload);
 }
@@ -222,12 +390,15 @@ export function parseBackupJson(rawText) {
   }
   try {
     const parsed = JSON.parse(rawText.trim());
-    if (!parsed || typeof parsed !== 'object' || typeof parsed.months !== 'object') {
-      return { ok: false, error: '备份格式不正确，缺少排班数据' };
+    if (
+      !parsed ||
+      typeof parsed !== 'object' ||
+      (!Array.isArray(parsed.people) && typeof parsed.months !== 'object')
+    ) {
+      return { ok: false, error: '备份格式不正确，缺少人员或排班数据' };
     }
     const clean = sanitizeState(parsed);
-    const monthCount = Object.keys(clean.months).length;
-    return { ok: true, state: clean, monthCount };
+    return { ok: true, state: clean, peopleCount: clean.people.length };
   } catch {
     return { ok: false, error: '无法解析 JSON，请确认完整复制了备份口令' };
   }

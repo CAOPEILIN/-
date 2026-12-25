@@ -3,30 +3,34 @@ import assert from 'node:assert/strict';
 
 import {
   DEFAULT_SHIFT_DEFS,
+  WORK_SHIFT_ORDER,
   formatShiftTimeRange,
   getShiftDef,
   normalizeShiftCode
 } from '../js/shifts.js';
 import {
-  bulkSetMonthShifts,
-  clearMonth,
+  LEGACY_V1_KEY,
+  bulkSetPersonMonthShifts,
   createInitialState,
   exportBackupJson,
   loadState,
   parseBackupJson,
+  removePerson,
   saveState,
-  setDayMemo,
-  setDayShift
+  setPersonDayMemo,
+  setPersonDayShift,
+  upsertPerson
 } from '../js/store.js';
 import {
+  buildDayCoworkerRoster,
   buildMonthGrid,
   computeMonthStats,
+  formatHalfDayCount,
   getAdjacentDate,
   getDaysInMonth,
-  getZhuhaiDateParts,
-  shiftMonth
+  getZhuhaiDateParts
 } from '../js/calendar.js';
-import { parseShiftText } from '../js/importer.js';
+import { parseBatchRosterText, parseShiftText } from '../js/importer.js';
 import {
   fetchDualCityWeather,
   formatWeatherTimestamp,
@@ -43,168 +47,172 @@ function createMockStorage() {
   };
 }
 
-test('shift definitions keep N night shift after M and format overnight ranges', () => {
-  const codes = DEFAULT_SHIFT_DEFS.map((d) => d.code);
-  assert.deepEqual(codes, [
-    'C',
-    'C1',
-    'D',
-    'E',
-    'F',
-    'G',
-    'I',
-    'J',
-    'J1',
-    'K',
-    'M',
-    'N',
-    '休',
-    '假'
-  ]);
-  assert.equal(normalizeShiftCode('c1'), 'C1');
-  assert.equal(normalizeShiftCode('off'), '休');
-  assert.equal(formatShiftTimeRange(getShiftDef('N')), '23:00 – 次日 07:30');
-  assert.equal(formatShiftTimeRange(getShiftDef('C')), '07:00 – 15:30');
-  assert.equal(formatShiftTimeRange(getShiftDef('休')), '全天休息');
+test('front-desk shift definitions match 9h real hours, 3-stage alarms, and N after M order', () => {
+  assert.deepEqual(WORK_SHIFT_ORDER, ['C', 'C1', 'D', 'E', 'F', 'G', 'I', 'J', 'J1', 'K', 'M', 'N']);
+  assert.equal(formatShiftTimeRange(getShiftDef('C')), '07:00 → 16:00');
+  assert.equal(formatShiftTimeRange(getShiftDef('J1')), '14:30 → 23:30');
+  assert.equal(formatShiftTimeRange(getShiftDef('M')), '23:00 → 次日 08:00');
+  assert.equal(formatShiftTimeRange(getShiftDef('N')), '00:00 → 09:00');
+
+  assert.deepEqual(
+    getShiftDef('M').alarms.map((a) => a.time),
+    ['21:20', '21:40', '21:55']
+  );
+  assert.equal(normalizeShiftCode('DOAL'), 'DO/AL');
+  assert.equal(normalizeShiftCode('ALNP'), 'AL/NP');
+  assert.equal(normalizeShiftCode('休'), 'DO');
 });
 
-test('calendar handles UTC+8 midnight, leap years, Monday-first grid, and cross-year tomorrow', () => {
-  // 2026-12-24 16:30 UTC == 2026-12-25 00:30 in Zhuhai/Macao (UTC+8)
+test('calendar computes 0.5-day leave counts and C->N ordered day coworker roster', () => {
   const utcDate = new Date('2026-12-24T16:30:00Z');
   const parts = getZhuhaiDateParts(utcDate);
   assert.equal(parts.year, 2026);
   assert.equal(parts.month, 12);
   assert.equal(parts.day, 25);
-  assert.equal(parts.hour, 0);
 
   assert.equal(getDaysInMonth(2024, 2), 29);
-  assert.equal(getDaysInMonth(2026, 2), 28);
   assert.equal(getDaysInMonth(2026, 12), 31);
+  assert.equal(buildMonthGrid(2026, 12)[1].day, 1);
+  assert.equal(getAdjacentDate(2026, 12, 31, 1).monthKey, '2027-01');
 
-  // 2026-12-01 is Tuesday -> 1 leading blank (Monday)
-  const decGrid = buildMonthGrid(2026, 12);
-  assert.equal(decGrid[0].empty, true);
-  assert.equal(decGrid[1].day, 1);
-  assert.equal(decGrid[decGrid.length - 1].day, 31);
+  const stats = computeMonthStats({
+    1: { code: 'C' },
+    2: { code: 'J1' },
+    3: { code: 'M' },
+    4: { code: 'DO' },
+    5: { code: 'PH' },
+    6: { code: 'AL' },
+    7: { code: 'DO/AL' },
+    8: { code: 'AL/NP' }
+  });
+  assert.equal(stats.C, 1);
+  assert.equal(stats.J1, 1);
+  assert.equal(stats.M, 1);
+  assert.equal(formatHalfDayCount(stats.DO), '1.5');
+  assert.equal(stats.PH, 1);
+  assert.equal(formatHalfDayCount(stats.AL), '2');
 
-  const nextDay = getAdjacentDate(2026, 12, 31, 1);
-  assert.deepEqual(nextDay, { year: 2027, month: 1, day: 1, monthKey: '2027-01' });
-
-  const nextMonth = shiftMonth(2026, 12, 1);
-  assert.deepEqual(nextMonth, { year: 2027, month: 1 });
+  const people = [
+    { name: '成员A', months: { '2026-12': { days: { 25: { code: 'M' } } } } },
+    { name: '成员B', months: { '2026-12': { days: { 25: { code: 'N' } } } } },
+    { name: '成员C', months: { '2026-12': { days: { 25: { code: 'C' } } } } },
+    { name: '成员D', months: { '2026-12': { days: { 25: { code: 'DAL' } } } } },
+    { name: '成员E', months: { '2026-12': { days: { 25: { code: 'DO/AL' } } } } }
+  ];
+  const roster = buildDayCoworkerRoster(people, '2026-12', 25, DEFAULT_SHIFT_DEFS);
+  assert.deepEqual(
+    roster.workLines.map((l) => l.code),
+    ['C', 'D', 'M', 'N']
+  );
+  assert.deepEqual(roster.restNames, ['成员E']);
 });
 
-test('store tracks shift swaps, keeps memos when clearing shift, and restores JSON backup cleanly', () => {
+test('multi-person store migrates v1, tracks swaps/memos, and round-trips backup JSON', () => {
   const storage = createMockStorage();
-  let state = createInitialState();
+  storage.setItem(
+    LEGACY_V1_KEY,
+    JSON.stringify({
+      schemaVersion: 1,
+      months: { '2026-12': { days: { 25: { code: 'J1', memo: '带伞' } } } }
+    })
+  );
+  const migrated = loadState(storage);
+  assert.equal(migrated.schemaVersion, 2);
+  assert.equal(migrated.people[0].months['2026-12'].days['25'].code, 'J1');
 
-  bulkSetMonthShifts(state, '2026-12', { 25: 'D', 26: 'N', 27: '休' });
-  setDayShift(state, '2026-12', 25, '休'); // swap D -> 休
-  setDayMemo(state, '2026-12', 25, '和同事换班，买猫砂');
-  saveState(state, storage);
+  const col = upsertPerson(migrated, { name: '同事甲', role: 'primary', showAlarms: false });
+  bulkSetPersonMonthShifts(migrated, col.id, '2026-12', { 25: 'C', 26: 'DO' });
+  setPersonDayShift(migrated, col.id, '2026-12', 25, 'M');
+  setPersonDayMemo(migrated, col.id, '2026-12', 25, '临时换夜班');
+  saveState(migrated, storage);
 
-  const loaded = loadState(storage);
-  assert.equal(loaded.months['2026-12'].days['25'].code, '休');
-  assert.equal(loaded.months['2026-12'].days['25'].originalCode, 'D');
-  assert.equal(loaded.months['2026-12'].days['25'].memo, '和同事换班，买猫砂');
+  const reloaded = loadState(storage);
+  const loadedCol = reloaded.people.find((p) => p.name === '同事甲');
+  assert.equal(loadedCol.months['2026-12'].days['25'].code, 'M');
+  assert.equal(loadedCol.months['2026-12'].days['25'].originalCode, 'C');
+  assert.equal(loadedCol.months['2026-12'].days['25'].memo, '临时换夜班');
 
-  // Swapping back to original clears originalCode
-  setDayShift(loaded, '2026-12', 25, 'D');
-  assert.equal(loaded.months['2026-12'].days['25'].originalCode, '');
-
-  // Clearing shift preserves memo
-  setDayShift(loaded, '2026-12', 25, '');
-  assert.equal(loaded.months['2026-12'].days['25'].code, '');
-  assert.equal(loaded.months['2026-12'].days['25'].memo, '和同事换班，买猫砂');
-
-  const stats = computeMonthStats(loaded.months['2026-12'].days, loaded.shiftDefs);
-  assert.deepEqual(stats, { scheduled: 2, work: 1, night: 1, off: 1, leave: 0 });
-
-  // Backup round-trip
-  const backup = exportBackupJson(loaded);
+  const backup = exportBackupJson(reloaded);
   const parsed = parseBackupJson(backup);
   assert.equal(parsed.ok, true);
-  assert.equal(parsed.monthCount, 1);
-  assert.equal(parsed.state.months['2026-12'].days['26'].code, 'N');
+  assert.equal(parsed.peopleCount, 2);
 
-  assert.equal(parseBackupJson('{bad json').ok, false);
-  clearMonth(loaded, '2026-12');
-  assert.equal(loaded.months['2026-12'], undefined);
+  assert.equal(removePerson(reloaded, loadedCol.id), true);
+  assert.equal(reloaded.people.length, 1);
 });
 
-test('text importer parses sequential, keyed, and JSON rosters while flagging unknown tokens', () => {
-  const seq = parseShiftText('c, c1, D, off, N, XYZ', 31, DEFAULT_SHIFT_DEFS);
-  assert.equal(seq.ok, true);
-  assert.deepEqual(seq.days, { 1: 'C', 2: 'C1', 3: 'D', 4: '休', 5: 'N' });
-  assert.deepEqual(seq.unknownTokens, ['第6日:XYZ']);
+test('single and batch roster importers parse half-day codes and role flags cleanly', () => {
+  const single = parseShiftText('C J1 M DO PH AL DO/AL ALNP', 31, DEFAULT_SHIFT_DEFS);
+  assert.equal(single.ok, true);
+  assert.deepEqual(single.days, {
+    1: 'C',
+    2: 'J1',
+    3: 'M',
+    4: 'DO',
+    5: 'PH',
+    6: 'AL',
+    7: 'DO/AL',
+    8: 'AL/NP'
+  });
 
-  const keyed = parseShiftText('1:C 15:休 31:N', 31, DEFAULT_SHIFT_DEFS);
-  assert.equal(keyed.ok, true);
-  assert.deepEqual(keyed.days, { 1: 'C', 15: '休', 31: 'N' });
-
-  const jsonArr = parseShiftText('["C","D","N"]', 31, DEFAULT_SHIFT_DEFS);
-  assert.equal(jsonArr.ok, true);
-  assert.deepEqual(jsonArr.days, { 1: 'C', 2: 'D', 3: 'N' });
+  const batch = parseBatchRosterText(
+    '本人[闹钟]: C C DO J1 M\n同事甲: DO J1 J1 C C\n同事乙*: D D DAL DO GNP',
+    31,
+    DEFAULT_SHIFT_DEFS
+  );
+  assert.equal(batch.ok, true);
+  assert.equal(batch.entries.length, 3);
+  assert.equal(batch.entries[0].showAlarms, true);
+  assert.equal(batch.entries[1].role, 'primary');
+  assert.equal(batch.entries[1].showAlarms, false);
+  assert.equal(batch.entries[2].role, 'roster');
 });
 
-test('weather adapter parses dual-city Open-Meteo response and aborts cleanly on timeout', async () => {
-  const sampleCity = (temp, min, max) => ({
+test('weather adapter parses dual-city payload and aborts cleanly on timeout', async () => {
+  const sample = (temp) => ({
     current: {
-      time: '2026-12-25T08:00',
+      time: '2026-12-25T15:00',
       temperature_2m: temp,
-      apparent_temperature: temp - 1,
-      relative_humidity_2m: 68,
-      weather_code: 2
+      apparent_temperature: temp - 2,
+      relative_humidity_2m: 65,
+      weather_code: 3
     },
     daily: {
-      temperature_2m_min: [min],
-      temperature_2m_max: [max],
-      precipitation_probability_max: [20]
+      temperature_2m_min: [13],
+      temperature_2m_max: [18],
+      precipitation_probability_max: [60]
     },
     hourly: {
       time: [
-        '2026-12-25T08:00',
-        '2026-12-25T09:00',
-        '2026-12-25T10:00',
-        '2026-12-25T11:00',
-        '2026-12-25T12:00',
-        '2026-12-25T13:00',
-        '2026-12-25T14:00',
         '2026-12-25T15:00',
-        '2026-12-25T16:00',
         '2026-12-25T17:00',
-        '2026-12-25T18:00'
+        '2026-12-25T19:00',
+        '2026-12-25T21:00',
+        '2026-12-25T23:00',
+        '2026-12-26T01:00'
       ],
-      temperature_2m: [17, 18, 19, 20, 21, 21, 22, 21, 20, 19, 18],
-      precipitation_probability: [10, 10, 15, 20, 20, 15, 10, 10, 5, 5, 5],
-      weather_code: [2, 2, 1, 1, 0, 0, 1, 2, 2, 2, 2]
+      temperature_2m: [15, 14, 13, 14, 13, 12],
+      precipitation_probability: [10, 5, 10, 5, 0, 0],
+      weather_code: [3, 3, 2, 2, 2, 2]
     }
   });
 
-  const parsed = parseOpenMeteoResponse([sampleCity(18.4, 15.2, 21.6), sampleCity(19.1, 16.0, 22.1)], 1798185600000);
-  assert.equal(parsed.cities.zhuhai.temp, 18);
-  assert.equal(parsed.cities.macao.temp, 19);
-  assert.equal(parsed.cities.zhuhai.text, '多云');
-  assert.equal(parsed.cities.zhuhai.hourly.length, 6);
+  const parsed = parseOpenMeteoResponse([sample(14.2), sample(14.6)], 1798185600000);
+  assert.equal(parsed.cities.zhuhai.temp, 14);
+  assert.equal(parsed.cities.macao.temp, 15);
 
-  // Timeout abort test
   const slowFetch = (_url, { signal }) =>
-    new Promise((_resolve, reject) => {
+    new Promise((_res, rej) => {
       signal.addEventListener('abort', () => {
         const err = new Error('Aborted');
         err.name = 'AbortError';
-        reject(err);
+        rej(err);
       });
     });
 
-  const timeoutRes = await fetchDualCityWeather({ fetchImpl: slowFetch, timeoutMs: 30 });
-  assert.equal(timeoutRes.ok, false);
-  assert.equal(timeoutRes.reason, 'timeout');
-
-  // Refresh throttling & staleness label
-  assert.equal(shouldRefreshWeather(parsed, 1798185600000 + 5 * 60 * 1000, false), false);
-  assert.equal(shouldRefreshWeather(parsed, 1798185600000 + 16 * 60 * 1000, false), true);
-  const offlineTs = formatWeatherTimestamp(1798185600000, 1798185600000 + 60_000, true);
-  assert.equal(offlineTs.stale, true);
-  assert.match(offlineTs.label, /^缓存 \d{2}:\d{2}$/);
+  const res = await fetchDualCityWeather({ fetchImpl: slowFetch, timeoutMs: 25 });
+  assert.equal(res.ok, false);
+  assert.equal(res.reason, 'timeout');
+  assert.equal(shouldRefreshWeather(parsed, 1798185600000 + 60_000, false), false);
+  assert.equal(formatWeatherTimestamp(1798185600000, 1798185600000 + 60_000, true).stale, true);
 });

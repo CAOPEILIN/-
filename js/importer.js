@@ -1,4 +1,4 @@
-import { getShiftDef, normalizeShiftCode } from './shifts.js';
+import { isKnownShiftCode, normalizeShiftCode } from './shifts.js';
 
 export function parseShiftText(rawText, daysInMonth, shiftDefs) {
   const trimmed = String(rawText || '').trim();
@@ -6,48 +6,48 @@ export function parseShiftText(rawText, daysInMonth, shiftDefs) {
     return { ok: false, days: {}, unknownTokens: [], error: '请先粘贴排班文本' };
   }
 
-  const knownCodes = new Set(shiftDefs.map((d) => d.code));
   const days = {};
   const unknownTokens = [];
 
-  // 1. Try JSON array or day-map object first
+  // 1. JSON array or day-map object
   if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
     try {
       const parsed = JSON.parse(trimmed);
       if (Array.isArray(parsed)) {
         parsed.slice(0, daysInMonth).forEach((item, idx) => {
           const code = normalizeShiftCode(String(item || ''));
-          if (!code || code === '-' || code === '_') return;
-          if (!knownCodes.has(code)) {
+          if (!code || code === '-' || code === '_' || code === 'NA') return;
+          if (!isKnownShiftCode(code, shiftDefs)) {
             unknownTokens.push(`第${idx + 1}日:${item}`);
           } else {
             days[idx + 1] = code;
           }
         });
-        return finalizeParse(days, unknownTokens);
+        return finalizeSingleParse(days, unknownTokens);
       }
       if (parsed && typeof parsed === 'object') {
         for (const [k, v] of Object.entries(parsed)) {
           const dayNum = Number(k);
           if (!Number.isInteger(dayNum) || dayNum < 1 || dayNum > daysInMonth) continue;
           const code = normalizeShiftCode(String(v || ''));
-          if (!code) continue;
-          if (!knownCodes.has(code)) {
+          if (!code || code === 'NA') continue;
+          if (!isKnownShiftCode(code, shiftDefs)) {
             unknownTokens.push(`${dayNum}日:${v}`);
           } else {
             days[dayNum] = code;
           }
         }
-        return finalizeParse(days, unknownTokens);
+        return finalizeSingleParse(days, unknownTokens);
       }
     } catch {
       // Fall through to plain text parsing.
     }
   }
 
-  // 2. Plain text tokens: either keyed ("1:C 2:N 15=休") or sequential ("C C1 D 休 ...")
+  // 2. Plain text tokens: keyed ("1:C 2:M 15=DO") or sequential ("C C J1 DO ...")
+  // Note: keep "/" inside tokens so "DO/AL" and "AL/NP" stay intact.
   const tokens = trimmed
-    .split(/[\s,，、;|/]+/)
+    .split(/[\s,，、;|]+/)
     .map((t) => t.trim())
     .filter(Boolean);
 
@@ -61,31 +61,31 @@ export function parseShiftText(rawText, daysInMonth, shiftDefs) {
       const dayNum = Number(match[1]);
       if (!Number.isInteger(dayNum) || dayNum < 1 || dayNum > daysInMonth) continue;
       const code = normalizeShiftCode(match[2]);
-      if (!code || code === '-' || code === '_') continue;
-      if (!getShiftDef(code, shiftDefs)) {
+      if (!code || code === '-' || code === '_' || code === 'NA') continue;
+      if (!isKnownShiftCode(code, shiftDefs)) {
         unknownTokens.push(`${dayNum}日:${match[2]}`);
       } else {
         days[dayNum] = code;
       }
     }
-    return finalizeParse(days, unknownTokens);
+    return finalizeSingleParse(days, unknownTokens);
   }
 
   tokens.slice(0, daysInMonth).forEach((token, idx) => {
     const dayNum = idx + 1;
-    if (token === '-' || token === '_' || token === '空') return;
+    if (token === '-' || token === '_' || token === '空' || token.toUpperCase() === 'NA') return;
     const code = normalizeShiftCode(token);
-    if (!getShiftDef(code, shiftDefs)) {
+    if (!isKnownShiftCode(code, shiftDefs)) {
       unknownTokens.push(`第${dayNum}日:${token}`);
     } else {
       days[dayNum] = code;
     }
   });
 
-  return finalizeParse(days, unknownTokens);
+  return finalizeSingleParse(days, unknownTokens);
 }
 
-function finalizeParse(days, unknownTokens) {
+function finalizeSingleParse(days, unknownTokens) {
   const count = Object.keys(days).length;
   if (count === 0 && unknownTokens.length === 0) {
     return { ok: false, days: {}, unknownTokens: [], error: '未识别到有效班次' };
@@ -95,8 +95,72 @@ function finalizeParse(days, unknownTokens) {
     days,
     count,
     unknownTokens,
-    error: count === 0 ? '所有班次代号均不在当前班次表中' : ''
+    error: count === 0 ? '所有班次代号均不在前厅班次表中' : ''
   };
+}
+
+// 批量同事名单解析：支持每行「姓名: C C J1 DO ...」（加 * 或 [名单] 标记为仅同班名单）
+export function parseBatchRosterText(rawText, daysInMonth, shiftDefs) {
+  const trimmed = String(rawText || '').trim();
+  if (!trimmed) {
+    return { ok: false, entries: [], warnings: [], error: '请先粘贴同事名单文本' };
+  }
+
+  const lines = trimmed
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  const entries = [];
+  const warnings = [];
+
+  for (const line of lines) {
+    const match = line.match(/^([^:：|\t]+?)[:：|\t]+(.+)$/);
+    if (!match) {
+      warnings.push(`跳过格式不符行：${line.slice(0, 18)}`);
+      continue;
+    }
+    let rawName = match[1].trim();
+    const rawShifts = match[2].trim();
+    let role = 'primary';
+    let showAlarms = false;
+
+    if (rawName.endsWith('*') || rawName.includes('[名单]')) {
+      role = 'roster';
+      rawName = rawName.replace(/\*$/, '').replace(/\[名单\]/g, '').trim();
+    } else if (rawName.includes('[闹钟]')) {
+      showAlarms = true;
+      rawName = rawName.replace(/\[闹钟\]/g, '').trim();
+    }
+
+    if (!rawName) continue;
+    const parsed = parseShiftText(rawShifts, daysInMonth, shiftDefs);
+    if (!parsed.ok) {
+      warnings.push(`${rawName}：${parsed.error}`);
+      continue;
+    }
+    if (parsed.unknownTokens.length > 0) {
+      warnings.push(`${rawName} 忽略：${parsed.unknownTokens.slice(0, 3).join('、')}`);
+    }
+    entries.push({
+      name: rawName.slice(0, 16),
+      role,
+      showAlarms,
+      days: parsed.days,
+      count: parsed.count
+    });
+  }
+
+  if (entries.length === 0) {
+    return {
+      ok: false,
+      entries: [],
+      warnings,
+      error: '未解析到有效行，请用「姓名: C C J1 DO ...」格式（每行一人）'
+    };
+  }
+
+  return { ok: true, entries, warnings, error: '' };
 }
 
 export function createImageStageController(stageEl, imgEl) {

@@ -1,4 +1,4 @@
-import { getShiftDef } from './shifts.js';
+import { WORK_SHIFT_ORDER, getRosterBucket, normalizeShiftCode } from './shifts.js';
 
 const WEEKDAY_LABELS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 
@@ -53,7 +53,7 @@ export function getAdjacentDate(year, month, day, deltaDays) {
 export function buildMonthGrid(year, month) {
   const totalDays = getDaysInMonth(year, month);
   const firstWeekdaySun = getWeekdayOfDate(year, month, 1);
-  // Convert Sunday=0..Saturday=6 into Monday=0..Sunday=6
+  // Monday=0 .. Sunday=6
   const leadingBlanks = (firstWeekdaySun + 6) % 7;
 
   const cells = [];
@@ -72,28 +72,87 @@ export function buildMonthGrid(year, month) {
   return cells;
 }
 
-export function computeMonthStats(daysMap, shiftDefs) {
-  let scheduled = 0;
-  let work = 0;
-  let night = 0;
-  let off = 0;
-  let leave = 0;
+export function formatHalfDayCount(n) {
+  return Number.isInteger(n) ? String(n) : n.toFixed(1);
+}
+
+// 严格对齐前厅部 6 格分类统计（DO/AL 各计 0.5 天，AL/NP 的 AL 计 0.5 天）
+export function computeMonthStats(daysMap) {
+  const counts = {
+    scheduled: 0,
+    C: 0,
+    J1: 0,
+    M: 0,
+    DO: 0,
+    PH: 0,
+    AL: 0,
+    otherWork: 0
+  };
 
   for (const entry of Object.values(daysMap || {})) {
     if (!entry || !entry.code) continue;
-    scheduled += 1;
-    const def = getShiftDef(entry.code, shiftDefs);
-    if (!def || def.type === 'day') {
-      work += 1;
-    } else if (def.type === 'night') {
-      work += 1;
-      night += 1;
-    } else if (def.type === 'off') {
-      off += 1;
-    } else if (def.type === 'leave') {
-      leave += 1;
+    const code = normalizeShiftCode(entry.code);
+    if (!code) continue;
+    counts.scheduled += 1;
+
+    if (code === 'C') counts.C += 1;
+    else if (code === 'J1') counts.J1 += 1;
+    else if (code === 'M' || code === 'N') counts.M += 1;
+    else if (code === 'DO') counts.DO += 1;
+    else if (code === 'PH') counts.PH += 1;
+    else if (code === 'AL') counts.AL += 1;
+    else if (code === 'DO/AL') {
+      counts.DO += 0.5;
+      counts.AL += 0.5;
+    } else if (code === 'AL/NP') {
+      counts.AL += 0.5;
+    } else {
+      const bucket = getRosterBucket(code);
+      if (bucket && bucket.kind === 'work') {
+        counts.otherWork += 1;
+      } else {
+        counts.DO += 1;
+      }
     }
   }
 
-  return { scheduled, work, night, off, leave };
+  return counts;
+}
+
+// 计算某天所有已录入成员的各班次名单，严格按 C/C1/D/E/F/G/I/J/J1/K/M/N 排序（N 在 M 后）
+export function buildDayCoworkerRoster(people, monthKey, day, shiftDefs) {
+  const groups = new Map();
+  const restNames = [];
+
+  for (const person of people || []) {
+    const entry = person?.months?.[monthKey]?.days?.[String(day)];
+    const code = entry?.code;
+    if (!code) continue;
+    const bucket = getRosterBucket(code, shiftDefs);
+    if (!bucket) continue;
+
+    if (bucket.kind === 'rest') {
+      restNames.push(person.name);
+    } else {
+      if (!groups.has(bucket.code)) groups.set(bucket.code, []);
+      groups.get(bucket.code).push(person.name);
+    }
+  }
+
+  const workLines = [];
+  for (const code of WORK_SHIFT_ORDER) {
+    if (groups.has(code)) {
+      workLines.push({ code, label: `${code}班`, names: groups.get(code) });
+      groups.delete(code);
+    }
+  }
+  for (const [code, names] of groups.entries()) {
+    workLines.push({ code, label: `${code}班`, names });
+  }
+
+  return {
+    workLines,
+    restNames,
+    hasAny: workLines.length > 0 || restNames.length > 0
+  };
 }
