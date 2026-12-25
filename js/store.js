@@ -2,7 +2,14 @@ import { cloneDefaultShiftDefs, normalizeShiftCode } from './shifts.js';
 
 export const STORAGE_KEY = 'peilin_shift_hub_v2';
 export const LEGACY_V1_KEY = 'peilin_shift_hub_v1';
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
+
+export const TASK_REPEATS = {
+  once: '不重复',
+  week: '每周',
+  month: '每月',
+  year: '每年'
+};
 
 function createMemoryStorage() {
   const map = new Map();
@@ -23,7 +30,7 @@ export function getDefaultStorage() {
 export function createPerson({
   id = 'me',
   name = '我',
-  role = 'primary', // 'primary' shows in top switcher; 'roster' only appears in day coworker roster
+  role = 'primary',
   showAlarms = true,
   months = {}
 } = {}) {
@@ -39,10 +46,11 @@ export function createPerson({
 export function createInitialState() {
   return {
     schemaVersion: SCHEMA_VERSION,
-    calendarTheme: 'mineral', // 'mineral' (四色矿石) | 'ink' (黑白水墨)
+    calendarTheme: 'mineral',
     activePersonId: 'me',
     shiftDefs: cloneDefaultShiftDefs(),
     people: [createPerson({ id: 'me', name: '我', role: 'primary', showAlarms: true })],
+    tasks: [],
     weatherCache: null
   };
 }
@@ -140,9 +148,37 @@ function sanitizePeople(rawPeople) {
   if (clean.length === 0) {
     return [createPerson({ id: 'me', name: '我', role: 'primary', showAlarms: true })];
   }
-  // Ensure at least one primary selectable person exists
   if (!clean.some((p) => p.role === 'primary')) {
     clean[0].role = 'primary';
+  }
+  return clean;
+}
+
+function sanitizeTasks(rawTasks) {
+  if (!Array.isArray(rawTasks)) return [];
+  const seen = new Set();
+  const clean = [];
+  for (const t of rawTasks) {
+    if (!t || typeof t !== 'object') continue;
+    const title = typeof t.title === 'string' ? t.title.trim().slice(0, 120) : '';
+    if (!title) continue;
+    const id =
+      typeof t.id === 'string' && t.id.trim()
+        ? t.id.trim()
+        : `t_${clean.length + 1}`;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const due = typeof t.due === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(t.due) ? t.due : '';
+    const repeat = Object.hasOwn(TASK_REPEATS, t.repeat) ? t.repeat : 'once';
+    clean.push({
+      id,
+      title,
+      due,
+      repeat,
+      done: Boolean(t.done),
+      spawnedNextId: typeof t.spawnedNextId === 'string' ? t.spawnedNextId : '',
+      updatedAt: Number(t.updatedAt) || Date.now()
+    });
   }
   return clean;
 }
@@ -151,7 +187,6 @@ export function sanitizeState(raw) {
   const base = createInitialState();
   if (!raw || typeof raw !== 'object') return base;
 
-  // Migrate v1 single-user payload seamlessly into v2 multi-person structure
   if (!Array.isArray(raw.people) && raw.months && typeof raw.months === 'object') {
     return {
       schemaVersion: SCHEMA_VERSION,
@@ -167,6 +202,7 @@ export function sanitizeState(raw) {
           months: sanitizeMonths(raw.months)
         })
       ],
+      tasks: [],
       weatherCache: raw.weatherCache && typeof raw.weatherCache === 'object' ? raw.weatherCache : null
     };
   }
@@ -181,6 +217,7 @@ export function sanitizeState(raw) {
     activePersonId: activeExists ? raw.activePersonId : firstPrimary.id,
     shiftDefs: sanitizeShiftDefs(raw.shiftDefs),
     people,
+    tasks: sanitizeTasks(raw.tasks),
     weatherCache: raw.weatherCache && typeof raw.weatherCache === 'object' ? raw.weatherCache : null
   };
 }
@@ -243,12 +280,7 @@ export function upsertPerson(state, { id, name, role = 'primary', showAlarms = f
   }
 
   const newId = `p_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
-  const person = createPerson({
-    id: newId,
-    name: trimmedName,
-    role,
-    showAlarms
-  });
+  const person = createPerson({ id: newId, name: trimmedName, role, showAlarms });
   state.people.push(person);
   return person;
 }
@@ -372,6 +404,87 @@ export function clearPersonMonth(state, personId, monthKey) {
   return state;
 }
 
+/* Personal Recurring Tasks (from Eren-OS, simplified & anti-misclick) */
+export function computeNextDueDate(ymd, repeat) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(ymd)) return '';
+  const [y, m, d] = ymd.split('-').map(Number);
+  if (repeat === 'week') {
+    const next = new Date(Date.UTC(y, m - 1, d + 7));
+    return next.toISOString().slice(0, 10);
+  }
+  if (repeat === 'month') {
+    const targetMonthDays = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+    const next = new Date(Date.UTC(y, m, Math.min(d, targetMonthDays)));
+    return next.toISOString().slice(0, 10);
+  }
+  if (repeat === 'year') {
+    const targetMonthDays = new Date(Date.UTC(y + 1, m, 0)).getUTCDate();
+    const next = new Date(Date.UTC(y + 1, m - 1, Math.min(d, targetMonthDays)));
+    return next.toISOString().slice(0, 10);
+  }
+  return '';
+}
+
+export function upsertTask(state, { id, title, due = '', repeat = 'once' }, now = Date.now()) {
+  const cleanTitle = String(title || '').trim().slice(0, 120);
+  if (!cleanTitle) return null;
+  const cleanDue = /^\d{4}-\d{2}-\d{2}$/.test(due) ? due : '';
+  const cleanRepeat = Object.hasOwn(TASK_REPEATS, repeat) ? repeat : 'once';
+
+  const existing = id ? state.tasks.find((t) => t.id === id) : null;
+  if (existing) {
+    existing.title = cleanTitle;
+    existing.due = cleanDue;
+    existing.repeat = cleanRepeat;
+    existing.updatedAt = now;
+    return existing;
+  }
+
+  const task = {
+    id: `t_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    title: cleanTitle,
+    due: cleanDue,
+    repeat: cleanRepeat,
+    done: false,
+    spawnedNextId: '',
+    updatedAt: now
+  };
+  state.tasks.unshift(task);
+  return task;
+}
+
+export function toggleTaskDone(state, taskId, now = Date.now()) {
+  const task = state.tasks.find((t) => t.id === taskId);
+  if (!task) return { ok: false, nextDue: '' };
+  task.done = !task.done;
+  task.updatedAt = now;
+
+  let nextDue = '';
+  if (task.done && task.repeat !== 'once' && task.due && !task.spawnedNextId) {
+    nextDue = computeNextDueDate(task.due, task.repeat);
+    if (nextDue) {
+      const nextTask = {
+        id: `t_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        title: task.title,
+        due: nextDue,
+        repeat: task.repeat,
+        done: false,
+        spawnedNextId: '',
+        updatedAt: now
+      };
+      task.spawnedNextId = nextTask.id;
+      state.tasks.unshift(nextTask);
+    }
+  }
+  return { ok: true, done: task.done, nextDue };
+}
+
+export function removeTask(state, taskId) {
+  const before = state.tasks.length;
+  state.tasks = state.tasks.filter((t) => t.id !== taskId);
+  return state.tasks.length < before;
+}
+
 export function exportBackupJson(state) {
   const payload = {
     schemaVersion: SCHEMA_VERSION,
@@ -379,7 +492,8 @@ export function exportBackupJson(state) {
     calendarTheme: state.calendarTheme,
     activePersonId: state.activePersonId,
     shiftDefs: state.shiftDefs,
-    people: state.people
+    people: state.people,
+    tasks: state.tasks
   };
   return JSON.stringify(payload);
 }
@@ -398,7 +512,12 @@ export function parseBackupJson(rawText) {
       return { ok: false, error: '备份格式不正确，缺少人员或排班数据' };
     }
     const clean = sanitizeState(parsed);
-    return { ok: true, state: clean, peopleCount: clean.people.length };
+    return {
+      ok: true,
+      state: clean,
+      peopleCount: clean.people.length,
+      taskCount: clean.tasks.length
+    };
   } catch {
     return { ok: false, error: '无法解析 JSON，请确认完整复制了备份口令' };
   }

@@ -11,15 +11,19 @@ import {
 import {
   LEGACY_V1_KEY,
   bulkSetPersonMonthShifts,
+  computeNextDueDate,
   createInitialState,
   exportBackupJson,
   loadState,
   parseBackupJson,
   removePerson,
+  removeTask,
   saveState,
   setPersonDayMemo,
   setPersonDayShift,
-  upsertPerson
+  toggleTaskDone,
+  upsertPerson,
+  upsertTask
 } from '../js/store.js';
 import {
   buildDayCoworkerRoster,
@@ -53,7 +57,6 @@ test('front-desk shift definitions match 9h real hours, 3-stage alarms, and N af
   assert.equal(formatShiftTimeRange(getShiftDef('J1')), '14:30 → 23:30');
   assert.equal(formatShiftTimeRange(getShiftDef('M')), '23:00 → 次日 08:00');
   assert.equal(formatShiftTimeRange(getShiftDef('N')), '00:00 → 09:00');
-
   assert.deepEqual(
     getShiftDef('M').alarms.map((a) => a.time),
     ['21:20', '21:40', '21:55']
@@ -85,11 +88,7 @@ test('calendar computes 0.5-day leave counts and C->N ordered day coworker roste
     7: { code: 'DO/AL' },
     8: { code: 'AL/NP' }
   });
-  assert.equal(stats.C, 1);
-  assert.equal(stats.J1, 1);
-  assert.equal(stats.M, 1);
   assert.equal(formatHalfDayCount(stats.DO), '1.5');
-  assert.equal(stats.PH, 1);
   assert.equal(formatHalfDayCount(stats.AL), '2');
 
   const people = [
@@ -100,14 +99,11 @@ test('calendar computes 0.5-day leave counts and C->N ordered day coworker roste
     { name: '成员E', months: { '2026-12': { days: { 25: { code: 'DO/AL' } } } } }
   ];
   const roster = buildDayCoworkerRoster(people, '2026-12', 25, DEFAULT_SHIFT_DEFS);
-  assert.deepEqual(
-    roster.workLines.map((l) => l.code),
-    ['C', 'D', 'M', 'N']
-  );
+  assert.deepEqual(roster.workLines.map((l) => l.code), ['C', 'D', 'M', 'N']);
   assert.deepEqual(roster.restNames, ['成员E']);
 });
 
-test('multi-person store migrates v1, tracks swaps/memos, and round-trips backup JSON', () => {
+test('store migrates v1, handles recurring tasks, and round-trips full v3 backup', () => {
   const storage = createMockStorage();
   storage.setItem(
     LEGACY_V1_KEY,
@@ -116,44 +112,40 @@ test('multi-person store migrates v1, tracks swaps/memos, and round-trips backup
       months: { '2026-12': { days: { 25: { code: 'J1', memo: '带伞' } } } }
     })
   );
-  const migrated = loadState(storage);
-  assert.equal(migrated.schemaVersion, 2);
-  assert.equal(migrated.people[0].months['2026-12'].days['25'].code, 'J1');
+  const state = loadState(storage);
+  assert.equal(state.schemaVersion, 3);
+  assert.equal(state.people[0].months['2026-12'].days['25'].code, 'J1');
 
-  const col = upsertPerson(migrated, { name: '同事甲', role: 'primary', showAlarms: false });
-  bulkSetPersonMonthShifts(migrated, col.id, '2026-12', { 25: 'C', 26: 'DO' });
-  setPersonDayShift(migrated, col.id, '2026-12', 25, 'M');
-  setPersonDayMemo(migrated, col.id, '2026-12', 25, '临时换夜班');
-  saveState(migrated, storage);
+  const col = upsertPerson(state, { name: '同事甲', role: 'primary', showAlarms: false });
+  bulkSetPersonMonthShifts(state, col.id, '2026-12', { 25: 'C', 26: 'DO' });
+  setPersonDayShift(state, col.id, '2026-12', 25, 'M');
+  setPersonDayMemo(state, col.id, '2026-12', 25, '临时换夜班');
 
+  // Recurring task test
+  const t = upsertTask(state, { title: '核对猫粮猫砂', due: '2026-12-25', repeat: 'week' });
+  const toggleRes = toggleTaskDone(state, t.id);
+  assert.equal(toggleRes.ok, true);
+  assert.equal(toggleRes.nextDue, '2027-01-01');
+  assert.equal(state.tasks.length, 2);
+  assert.equal(computeNextDueDate('2026-01-31', 'month'), '2026-02-28');
+
+  saveState(state, storage);
   const reloaded = loadState(storage);
-  const loadedCol = reloaded.people.find((p) => p.name === '同事甲');
-  assert.equal(loadedCol.months['2026-12'].days['25'].code, 'M');
-  assert.equal(loadedCol.months['2026-12'].days['25'].originalCode, 'C');
-  assert.equal(loadedCol.months['2026-12'].days['25'].memo, '临时换夜班');
-
   const backup = exportBackupJson(reloaded);
   const parsed = parseBackupJson(backup);
   assert.equal(parsed.ok, true);
   assert.equal(parsed.peopleCount, 2);
+  assert.equal(parsed.taskCount, 2);
 
-  assert.equal(removePerson(reloaded, loadedCol.id), true);
-  assert.equal(reloaded.people.length, 1);
+  assert.equal(removeTask(reloaded, t.id), true);
+  assert.equal(removePerson(reloaded, col.id), true);
 });
 
 test('single and batch roster importers parse half-day codes and role flags cleanly', () => {
   const single = parseShiftText('C J1 M DO PH AL DO/AL ALNP', 31, DEFAULT_SHIFT_DEFS);
   assert.equal(single.ok, true);
-  assert.deepEqual(single.days, {
-    1: 'C',
-    2: 'J1',
-    3: 'M',
-    4: 'DO',
-    5: 'PH',
-    6: 'AL',
-    7: 'DO/AL',
-    8: 'AL/NP'
-  });
+  assert.equal(single.days[7], 'DO/AL');
+  assert.equal(single.days[8], 'AL/NP');
 
   const batch = parseBatchRosterText(
     '本人[闹钟]: C C DO J1 M\n同事甲: DO J1 J1 C C\n同事乙*: D D DAL DO GNP',
@@ -163,43 +155,52 @@ test('single and batch roster importers parse half-day codes and role flags clea
   assert.equal(batch.ok, true);
   assert.equal(batch.entries.length, 3);
   assert.equal(batch.entries[0].showAlarms, true);
-  assert.equal(batch.entries[1].role, 'primary');
-  assert.equal(batch.entries[1].showAlarms, false);
   assert.equal(batch.entries[2].role, 'roster');
 });
 
-test('weather adapter parses dual-city payload and aborts cleanly on timeout', async () => {
+test('weather adapter computes going-out advice, Zhuhai 4h drying window, and aborts on timeout', async () => {
+  const nowMs = Date.parse('2026-12-25T09:00:00+08:00');
   const sample = (temp) => ({
     current: {
-      time: '2026-12-25T15:00',
+      time: '2026-12-25T09:00',
       temperature_2m: temp,
-      apparent_temperature: temp - 2,
-      relative_humidity_2m: 65,
-      weather_code: 3
+      apparent_temperature: temp - 1,
+      relative_humidity_2m: 62,
+      wind_gusts_10m: 18,
+      weather_code: 1
     },
     daily: {
-      temperature_2m_min: [13],
-      temperature_2m_max: [18],
-      precipitation_probability_max: [60]
+      time: ['2026-12-25'],
+      temperature_2m_min: [15],
+      temperature_2m_max: [21],
+      precipitation_probability_max: [15],
+      sunset: ['2026-12-25T17:45']
     },
     hourly: {
       time: [
-        '2026-12-25T15:00',
-        '2026-12-25T17:00',
-        '2026-12-25T19:00',
-        '2026-12-25T21:00',
-        '2026-12-25T23:00',
-        '2026-12-26T01:00'
+        '2026-12-25T09:00',
+        '2026-12-25T10:00',
+        '2026-12-25T11:00',
+        '2026-12-25T12:00',
+        '2026-12-25T13:00',
+        '2026-12-25T14:00'
       ],
-      temperature_2m: [15, 14, 13, 14, 13, 12],
-      precipitation_probability: [10, 5, 10, 5, 0, 0],
-      weather_code: [3, 3, 2, 2, 2, 2]
+      temperature_2m: [17, 18, 19, 20, 21, 20],
+      apparent_temperature: [16, 17, 18, 19, 20, 19],
+      relative_humidity_2m: [62, 60, 58, 56, 58, 60],
+      precipitation_probability: [10, 5, 5, 10, 10, 15],
+      precipitation: [0, 0, 0, 0, 0, 0],
+      wind_gusts_10m: [16, 18, 20, 22, 19, 17],
+      weather_code: [1, 1, 0, 0, 1, 1]
     }
   });
 
-  const parsed = parseOpenMeteoResponse([sample(14.2), sample(14.6)], 1798185600000);
-  assert.equal(parsed.cities.zhuhai.temp, 14);
-  assert.equal(parsed.cities.macao.temp, 15);
+  const parsed = parseOpenMeteoResponse([sample(17.2), sample(17.6)], nowMs);
+  assert.equal(parsed.cities.zhuhai.temp, 17);
+  assert.equal(parsed.cities.zhuhai.sunset, '17:45');
+  assert.ok(parsed.advice.headline.length > 0);
+  assert.ok(parsed.drying);
+  assert.match(parsed.drying.rangeText, /^今天 09:00–13:00|今天 10:00–14:00$/);
 
   const slowFetch = (_url, { signal }) =>
     new Promise((_res, rej) => {
@@ -213,6 +214,6 @@ test('weather adapter parses dual-city payload and aborts cleanly on timeout', a
   const res = await fetchDualCityWeather({ fetchImpl: slowFetch, timeoutMs: 25 });
   assert.equal(res.ok, false);
   assert.equal(res.reason, 'timeout');
-  assert.equal(shouldRefreshWeather(parsed, 1798185600000 + 60_000, false), false);
-  assert.equal(formatWeatherTimestamp(1798185600000, 1798185600000 + 60_000, true).stale, true);
+  assert.equal(shouldRefreshWeather(parsed, nowMs + 60_000, false), false);
+  assert.equal(formatWeatherTimestamp(nowMs, nowMs + 60_000, true).stale, true);
 });

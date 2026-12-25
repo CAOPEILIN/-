@@ -1,4 +1,4 @@
-const CACHE_NAME = 'shift-hub-v2.0.1';
+const CACHE_NAME = 'shift-hub-v3.0.0';
 const APP_SHELL = [
   './',
   './index.html',
@@ -59,12 +59,10 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return;
 
   const url = new URL(request.url);
-  // Never intercept cross-origin weather requests.
   if (url.origin !== self.location.origin) {
     return;
   }
 
-  // Static icons & manifest: Cache-First
   if (url.pathname.includes('/assets/') || url.pathname.endsWith('manifest.webmanifest')) {
     event.respondWith(
       caches.match(request, { ignoreSearch: true }).then((cached) => {
@@ -81,8 +79,6 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // HTML / CSS / JS: Network-First with fast 1.5s fallback to offline cache
-  // Ensures updates take effect immediately on refresh while preserving airplane-mode instant open.
   event.respondWith(
     fetchWithTimeout(request, 1500)
       .then((response) => {

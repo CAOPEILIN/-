@@ -3,9 +3,11 @@ import {
   formatShiftTimeRange,
   getShiftChipText,
   getShiftDef,
-  getShiftToneClass
+  getShiftToneClass,
+  isRestShift
 } from './shifts.js';
 import {
+  TASK_REPEATS,
   bulkSetPersonMonthShifts,
   clearPersonMonth,
   exportBackupJson,
@@ -16,10 +18,13 @@ import {
   loadState,
   parseBackupJson,
   removePerson,
+  removeTask,
   saveState,
   setPersonDayMemo,
   setPersonDayShift,
-  upsertPerson
+  toggleTaskDone,
+  upsertPerson,
+  upsertTask
 } from './store.js';
 import {
   buildDayCoworkerRoster,
@@ -49,35 +54,36 @@ const MAIN_KEYPAD_CODES = ['C', 'J1', 'M', 'DO', 'PH', 'AL', 'DO/AL', 'AL/NP'];
 const MORE_KEYPAD_CODES = ['C1', 'D', 'E', 'F', 'G', 'I', 'J', 'K', 'N'];
 
 const els = {
-  monthTitle: document.getElementById('monthTitle'),
-  prevMonthBtn: document.getElementById('prevMonthBtn'),
-  nextMonthBtn: document.getElementById('nextMonthBtn'),
-  backTodayBtn: document.getElementById('backTodayBtn'),
+  navShiftBtn: document.getElementById('navShiftBtn'),
+  navLifeBtn: document.getElementById('navLifeBtn'),
+  shiftView: document.getElementById('shiftView'),
+  lifeView: document.getElementById('lifeView'),
   openImportBtn: document.getElementById('openImportBtn'),
   openSettingsBtn: document.getElementById('openSettingsBtn'),
   personList: document.getElementById('personList'),
-  quickAddPersonBtn: document.getElementById('quickAddPersonBtn'),
-  weatherToggleBtn: document.getElementById('weatherToggleBtn'),
-  zhuhaiWeatherLine: document.getElementById('zhuhaiWeatherLine'),
-  macaoWeatherLine: document.getElementById('macaoWeatherLine'),
+  weatherStripJumpBtn: document.getElementById('weatherStripJumpBtn'),
+  weatherStripLine: document.getElementById('weatherStripLine'),
+  weatherStripSub: document.getElementById('weatherStripSub'),
   weatherRefreshBtn: document.getElementById('weatherRefreshBtn'),
   weatherStatusText: document.getElementById('weatherStatusText'),
-  weatherDetail: document.getElementById('weatherDetail'),
-  weatherDetailBody: document.getElementById('weatherDetailBody'),
-  todayCard: document.getElementById('todayCard'),
   todayDateText: document.getElementById('todayDateText'),
   todayWeekdayText: document.getElementById('todayWeekdayText'),
-  todayShiftChip: document.getElementById('todayShiftChip'),
+  todayStatusBadge: document.getElementById('todayStatusBadge'),
+  todayShiftTitle: document.getElementById('todayShiftTitle'),
   todayTimeText: document.getElementById('todayTimeText'),
   todayAlarms: document.getElementById('todayAlarms'),
   todayMemoLine: document.getElementById('todayMemoLine'),
-  tomorrowCard: document.getElementById('tomorrowCard'),
   tomorrowDateText: document.getElementById('tomorrowDateText'),
   tomorrowWeekdayText: document.getElementById('tomorrowWeekdayText'),
-  tomorrowShiftChip: document.getElementById('tomorrowShiftChip'),
+  tomorrowStatusBadge: document.getElementById('tomorrowStatusBadge'),
+  tomorrowShiftTitle: document.getElementById('tomorrowShiftTitle'),
   tomorrowTimeText: document.getElementById('tomorrowTimeText'),
   tomorrowAlarms: document.getElementById('tomorrowAlarms'),
   tomorrowMemoLine: document.getElementById('tomorrowMemoLine'),
+  prevMonthBtn: document.getElementById('prevMonthBtn'),
+  nextMonthBtn: document.getElementById('nextMonthBtn'),
+  monthTitle: document.getElementById('monthTitle'),
+  backTodayBtn: document.getElementById('backTodayBtn'),
   calendarGrid: document.getElementById('calendarGrid'),
   statC: document.getElementById('statC'),
   statJ1: document.getElementById('statJ1'),
@@ -87,17 +93,41 @@ const els = {
   statAL: document.getElementById('statAL'),
   rosterDateTitle: document.getElementById('rosterDateTitle'),
   rosterEditDayBtn: document.getElementById('rosterEditDayBtn'),
+  selectedDayMemo: document.getElementById('selectedDayMemo'),
   rosterLines: document.getElementById('rosterLines'),
+  // Life View
+  lifeRefreshWeatherBtn: document.getElementById('lifeRefreshWeatherBtn'),
+  lifeWeatherTime: document.getElementById('lifeWeatherTime'),
+  adviceHeadline: document.getElementById('adviceHeadline'),
+  adviceDetail: document.getElementById('adviceDetail'),
+  lifeCityPair: document.getElementById('lifeCityPair'),
+  lifeHourlyStrip: document.getElementById('lifeHourlyStrip'),
+  dryingWindowBox: document.getElementById('dryingWindowBox'),
+  openNewTaskBtn: document.getElementById('openNewTaskBtn'),
+  taskListContainer: document.getElementById('taskListContainer'),
+  // Anti-Misclick Day Sheet
   daySheetBackdrop: document.getElementById('daySheetBackdrop'),
   sheetDateTitle: document.getElementById('sheetDateTitle'),
   sheetShiftMeta: document.getElementById('sheetShiftMeta'),
-  closeDaySheetBtn: document.getElementById('closeDaySheetBtn'),
+  cancelDaySheetBtn: document.getElementById('cancelDaySheetBtn'),
+  dayDraftBanner: document.getElementById('dayDraftBanner'),
   dayShiftKeypadMain: document.getElementById('dayShiftKeypadMain'),
   dayShiftKeypadMore: document.getElementById('dayShiftKeypadMore'),
   dayMemoInput: document.getElementById('dayMemoInput'),
   clearMemoBtn: document.getElementById('clearMemoBtn'),
   clearDayShiftBtn: document.getElementById('clearDayShiftBtn'),
-  sheetOriginalHint: document.getElementById('sheetOriginalHint'),
+  saveDaySheetBtn: document.getElementById('saveDaySheetBtn'),
+  // Task Sheet
+  taskSheetBackdrop: document.getElementById('taskSheetBackdrop'),
+  taskSheetTitle: document.getElementById('taskSheetTitle'),
+  cancelTaskSheetBtn: document.getElementById('cancelTaskSheetBtn'),
+  taskQuickTemplates: document.getElementById('taskQuickTemplates'),
+  taskTitleInput: document.getElementById('taskTitleInput'),
+  taskDueInput: document.getElementById('taskDueInput'),
+  taskRepeatSelect: document.getElementById('taskRepeatSelect'),
+  deleteTaskBtn: document.getElementById('deleteTaskBtn'),
+  saveTaskBtn: document.getElementById('saveTaskBtn'),
+  // Importer
   importModal: document.getElementById('importModal'),
   closeImportBtn: document.getElementById('closeImportBtn'),
   tabImageBtn: document.getElementById('tabImageBtn'),
@@ -139,6 +169,7 @@ const els = {
   batchImportPreview: document.getElementById('batchImportPreview'),
   parseBatchBtn: document.getElementById('parseBatchBtn'),
   applyBatchImportBtn: document.getElementById('applyBatchImportBtn'),
+  // Settings
   settingsBackdrop: document.getElementById('settingsBackdrop'),
   closeSettingsBtn: document.getElementById('closeSettingsBtn'),
   themeMineralBtn: document.getElementById('themeMineralBtn'),
@@ -162,10 +193,15 @@ const els = {
 
 let appState = loadState();
 const todayParts = getZhuhaiDateParts();
+let currentView = 'shift'; // 'shift' | 'life'
 let viewYear = todayParts.year;
 let viewMonth = todayParts.month;
 let selectedDay = todayParts.day;
-let editingDate = null; // { year, month, day }
+
+// Draft state for anti-misclick day edit sheet (never mutates store until explicit Save)
+let dayDraft = null; // { year, month, day, origCode, origMemo, code, memo }
+let editingTaskId = null;
+
 let rapidPersonId = appState.activePersonId;
 let rapidDay = 1;
 let pendingParsedTextDays = null;
@@ -197,26 +233,36 @@ function escapeHtml(str) {
     .replace(/"/g, '&quot;');
 }
 
+function todayYmd() {
+  const n = getZhuhaiDateParts();
+  return `${n.year}-${String(n.month).padStart(2, '0')}-${String(n.day).padStart(2, '0')}`;
+}
+
 function applyCalendarTheme() {
   document.documentElement.dataset.calendarTheme = appState.calendarTheme || 'mineral';
   els.themeMineralBtn.classList.toggle('is-active', appState.calendarTheme !== 'ink');
   els.themeInkBtn.classList.toggle('is-active', appState.calendarTheme === 'ink');
 }
 
+function switchMainView(view) {
+  currentView = view === 'life' ? 'life' : 'shift';
+  const isShift = currentView === 'shift';
+  els.navShiftBtn.classList.toggle('is-active', isShift);
+  els.navLifeBtn.classList.toggle('is-active', !isShift);
+  els.navShiftBtn.setAttribute('aria-selected', String(isShift));
+  els.navLifeBtn.setAttribute('aria-selected', String(!isShift));
+  els.shiftView.hidden = !isShift;
+  els.lifeView.hidden = isShift;
+}
+
 function renderAll() {
   applyCalendarTheme();
-  renderHeader();
   renderPersonSwitcher();
   renderTodayTomorrow();
   renderCalendar();
   renderDayRoster();
   renderWeather();
-}
-
-function renderHeader() {
-  els.monthTitle.textContent = `${viewYear}年${viewMonth}月`;
-  const now = getZhuhaiDateParts();
-  els.backTodayBtn.hidden = viewYear === now.year && viewMonth === now.month;
+  renderTasks();
 }
 
 function renderPersonSwitcher() {
@@ -255,49 +301,57 @@ function renderAlarmPills(containerEl, def, person) {
     .join('');
 }
 
+function renderSingleHeroCard(prefix, dateObj, entry, activePerson, labelPrefix) {
+  const code = entry?.code || '';
+  const def = getShiftDef(code, appState.shiftDefs);
+  const tone = getShiftToneClass(code, appState.shiftDefs);
+
+  els[`${prefix}DateText`].textContent = `${dateObj.month}月${dateObj.day}日`;
+  els[`${prefix}WeekdayText`].textContent = getWeekdayLabel(
+    getWeekdayOfDate(dateObj.year, dateObj.month, dateObj.day)
+  );
+
+  const badgeEl = els[`${prefix}StatusBadge`];
+  badgeEl.className = `status-badge ${tone}`;
+  badgeEl.textContent = !code
+    ? '未排班'
+    : isRestShift(code, appState.shiftDefs)
+      ? `${labelPrefix}休息`
+      : `${labelPrefix}上班`;
+
+  els[`${prefix}ShiftTitle`].textContent = code
+    ? getShiftChipText(code, appState.shiftDefs)
+    : '未排班';
+
+  els[`${prefix}TimeText`].textContent = def
+    ? formatShiftTimeRange(def)
+    : prefix === 'today'
+      ? `暂无 ${activePerson.name} 的今日排班`
+      : '暂未排班';
+
+  renderAlarmPills(els[`${prefix}Alarms`], def, activePerson);
+
+  const memoEl = els[`${prefix}MemoLine`];
+  if (entry?.memo) {
+    memoEl.textContent = entry.memo;
+    memoEl.hidden = false;
+  } else {
+    memoEl.hidden = true;
+  }
+}
+
 function renderTodayTomorrow() {
   const activePerson = getActivePerson(appState);
   const now = getZhuhaiDateParts();
   const todayMonthKey = formatMonthKey(now.year, now.month);
   const todayEntry = getPersonMonthDays(appState, activePerson.id, todayMonthKey)[String(now.day)];
-  const todayCode = todayEntry?.code || '';
-  const todayDef = getShiftDef(todayCode, appState.shiftDefs);
-
-  els.todayDateText.textContent = `${now.month}月${now.day}日`;
-  els.todayWeekdayText.textContent = getWeekdayLabel(now.weekday);
-  els.todayShiftChip.textContent = getShiftChipText(todayCode, appState.shiftDefs);
-  els.todayShiftChip.className = `shift-chip ${getShiftToneClass(todayCode, appState.shiftDefs)}`;
-  els.todayTimeText.textContent = todayDef
-    ? formatShiftTimeRange(todayDef)
-    : `暂无 ${activePerson.name} 的今日排班`;
-  renderAlarmPills(els.todayAlarms, todayDef, activePerson);
-  if (todayEntry?.memo) {
-    els.todayMemoLine.textContent = todayEntry.memo;
-    els.todayMemoLine.hidden = false;
-  } else {
-    els.todayMemoLine.hidden = true;
-  }
+  renderSingleHeroCard('today', now, todayEntry, activePerson, '今天');
 
   const tomorrow = getAdjacentDate(now.year, now.month, now.day, 1);
-  const tmWeekday = getWeekdayOfDate(tomorrow.year, tomorrow.month, tomorrow.day);
   const tmEntry = getPersonMonthDays(appState, activePerson.id, tomorrow.monthKey)[
     String(tomorrow.day)
   ];
-  const tmCode = tmEntry?.code || '';
-  const tmDef = getShiftDef(tmCode, appState.shiftDefs);
-
-  els.tomorrowDateText.textContent = `${tomorrow.month}月${tomorrow.day}日`;
-  els.tomorrowWeekdayText.textContent = getWeekdayLabel(tmWeekday);
-  els.tomorrowShiftChip.textContent = getShiftChipText(tmCode, appState.shiftDefs);
-  els.tomorrowShiftChip.className = `shift-chip ${getShiftToneClass(tmCode, appState.shiftDefs)}`;
-  els.tomorrowTimeText.textContent = tmDef ? formatShiftTimeRange(tmDef) : '暂未排班';
-  renderAlarmPills(els.tomorrowAlarms, tmDef, activePerson);
-  if (tmEntry?.memo) {
-    els.tomorrowMemoLine.textContent = tmEntry.memo;
-    els.tomorrowMemoLine.hidden = false;
-  } else {
-    els.tomorrowMemoLine.hidden = true;
-  }
+  renderSingleHeroCard('tomorrow', tomorrow, tmEntry, activePerson, '明天');
 }
 
 function renderCalendar() {
@@ -307,9 +361,11 @@ function renderCalendar() {
   const totalDays = getDaysInMonth(viewYear, viewMonth);
   selectedDay = Math.max(1, Math.min(totalDays, selectedDay));
 
-  const cells = buildMonthGrid(viewYear, viewMonth);
+  els.monthTitle.textContent = `${viewYear}年${viewMonth}月`;
   const now = getZhuhaiDateParts();
+  els.backTodayBtn.hidden = viewYear === now.year && viewMonth === now.month;
 
+  const cells = buildMonthGrid(viewYear, viewMonth);
   const fragment = document.createDocumentFragment();
   for (const cell of cells) {
     if (cell.empty) {
@@ -361,10 +417,9 @@ function renderCalendar() {
       btn.appendChild(changed);
     }
 
+    // Strictly read-only: tapping a date ONLY selects it to view its coworker roster & memo.
     btn.addEventListener('click', () => {
-      if (selectedDay === cell.day) {
-        openDaySheet(viewYear, viewMonth, cell.day);
-      } else {
+      if (selectedDay !== cell.day) {
         selectedDay = cell.day;
         renderCalendar();
         renderDayRoster();
@@ -385,14 +440,23 @@ function renderCalendar() {
 }
 
 function renderDayRoster() {
+  const activePerson = getActivePerson(appState);
   const monthKey = formatMonthKey(viewYear, viewMonth);
   const weekday = getWeekdayLabel(getWeekdayOfDate(viewYear, viewMonth, selectedDay));
   els.rosterDateTitle.textContent = `${viewMonth}月${selectedDay}日 ${weekday} · 当天名单`;
 
+  const activeEntry = getPersonMonthDays(appState, activePerson.id, monthKey)[String(selectedDay)];
+  if (activeEntry?.memo) {
+    els.selectedDayMemo.textContent = `${activePerson.name}备忘：${activeEntry.memo}`;
+    els.selectedDayMemo.hidden = false;
+  } else {
+    els.selectedDayMemo.hidden = true;
+  }
+
   const roster = buildDayCoworkerRoster(appState.people, monthKey, selectedDay, appState.shiftDefs);
   if (!roster.hasAny) {
     els.rosterLines.innerHTML =
-      '<p class="roster-empty">这一天还没有已录入的排班名单。点右上角「录入 → 批量同事」可一次性导入同班同事。</p>';
+      '<p class="roster-empty">这一天还没有已录入的排班名单。点右上角「录入 → 批量同事」可一次性导入。</p>';
     return;
   }
 
@@ -418,75 +482,90 @@ function renderDayRoster() {
   els.rosterLines.innerHTML = linesHtml + restHtml;
 }
 
-/* Weather */
-function renderCityWeatherLine(el, cityName, cityData) {
-  if (!cityData) {
-    el.innerHTML = `<span class="weather-city-name">${cityName}</span><span class="weather-temp">--°</span><span class="weather-desc">${
-      weatherLoading ? '更新中' : '暂未获取'
-    }</span>`;
-    return;
-  }
-  const rangeText =
-    cityData.min !== null && cityData.max !== null
-      ? `${cityData.min}~${cityData.max}°`
-      : '';
-  const highRain = cityData.rainProb >= 40 ? ' weather-rain--high' : '';
-  el.innerHTML = [
-    `<span class="weather-city-name">${escapeHtml(cityName)}</span>`,
-    `<span class="weather-temp">${cityData.temp}°</span>`,
-    `<span class="weather-desc">${escapeHtml(cityData.text)}</span>`,
-    rangeText ? `<span class="weather-range">${rangeText}</span>` : '',
-    `<span class="weather-rain${highRain}">降水${cityData.rainProb}%</span>`
-  ].join('');
-}
-
+/* Weather & Proxy-Free Life Advice */
 function renderWeather() {
   const cache = appState.weatherCache;
-  renderCityWeatherLine(els.zhuhaiWeatherLine, '珠海', cache?.cities?.zhuhai);
-  renderCityWeatherLine(els.macaoWeatherLine, '澳门', cache?.cities?.macao);
-
+  const zh = cache?.cities?.zhuhai;
+  const mo = cache?.cities?.macao;
   const ts = formatWeatherTimestamp(cache?.fetchedAt, Date.now(), weatherFallbackOffline);
+
   els.weatherStatusText.textContent = weatherLoading ? '更新中' : ts.label;
   els.weatherRefreshBtn.classList.toggle('is-loading', weatherLoading);
   els.weatherRefreshBtn.classList.toggle('is-stale', !weatherLoading && ts.stale);
 
-  if (cache?.cities) {
-    const detailHtml = ['zhuhai', 'macao']
-      .map((key) => {
-        const c = cache.cities[key];
-        if (!c) return '';
-        const hourlyHtml = (c.hourly || [])
-          .map(
-            (h) => `
-          <div class="hourly-item tabular">
-            <span class="hourly-time">${escapeHtml(h.time)}</span>
-            <span class="hourly-temp">${h.temp}°</span>
-            <span class="hourly-rain${h.rainProb >= 40 ? ' hourly-rain--high' : ''}">${h.rainProb}%雨</span>
-          </div>`
-          )
-          .join('');
-        return `
-        <div class="weather-detail-city">
-          <div class="weather-detail-head tabular">
-            <strong>${escapeHtml(c.name)} · 未来 12 小时</strong>
-            <span>体感 ${c.apparent}° · 湿度 ${c.humidity}%</span>
-          </div>
-          <div class="hourly-strip">${hourlyHtml}</div>
-        </div>`;
-      })
+  els.lifeWeatherTime.textContent = weatherLoading ? '更新中' : ts.label;
+  els.lifeRefreshWeatherBtn.classList.toggle('is-loading', weatherLoading);
+  els.lifeRefreshWeatherBtn.classList.toggle('is-stale', !weatherLoading && ts.stale);
+
+  if (zh && mo) {
+    const rainMax = Math.max(zh.rainProb || 0, mo.rainProb || 0);
+    const rainClass = rainMax >= 40 ? ' class="weather-rain--high"' : '';
+    els.weatherStripLine.innerHTML = `珠海 <strong>${zh.temp}°</strong> ${escapeHtml(
+      zh.text
+    )} · 澳门 <strong>${mo.temp}°</strong> ${escapeHtml(
+      mo.text
+    )} · <span${rainClass}>降水${rainMax}%</span>`;
+
+    const adviceLine = cache.advice?.headline || '点此查看穿衣建议与阳台晾衣窗口';
+    const dryHint = cache.drying ? ` · 晾衣 ${cache.drying.rangeText}` : '';
+    els.weatherStripSub.textContent = `${adviceLine}${dryHint}`;
+
+    // Life view detailed cards
+    els.adviceHeadline.textContent = cache.advice?.headline || '珠澳天气平稳';
+    els.adviceDetail.textContent = cache.advice?.detail || '点击上方按钮可随时核对最新实况';
+
+    els.lifeCityPair.innerHTML = [zh, mo]
+      .map(
+        (c) => `
+      <div class="city-box">
+        <div class="city-box-top">
+          <span>${escapeHtml(c.name)} · ${escapeHtml(c.text)}</span>
+          <strong>${c.temp}°</strong>
+        </div>
+        <div class="city-box-meta">${c.min ?? '--'}~${c.max ?? '--'}° · 体感 ${
+          c.apparent
+        }° · 湿度 ${c.humidity}%</div>
+        <div class="city-box-meta">降水 ${c.rainProb}%${c.sunset ? ` · 日落 ${c.sunset}` : ''}</div>
+      </div>`
+      )
       .join('');
-    els.weatherDetailBody.innerHTML = detailHtml;
+
+    els.lifeHourlyStrip.innerHTML = (zh.hourly || [])
+      .map(
+        (h) => `
+      <div class="hourly-item">
+        <span class="hourly-time">${escapeHtml(h.time)}</span>
+        <span class="hourly-temp">${h.temp}°</span>
+        <span class="hourly-rain${h.rainProb >= 40 ? ' weather-rain--high' : ''}">${h.rainProb}%雨</span>
+      </div>`
+      )
+      .join('');
+
+    if (cache.drying) {
+      els.dryingWindowBox.className = 'drying-box';
+      els.dryingWindowBox.innerHTML = `
+        <strong>阳台建议晾晒：${escapeHtml(cache.drying.rangeText)}</strong>
+        <span>珠海白天连续 4 小时无雨 · 平均湿度 ${cache.drying.avgRh}% · 最大阵风 ${cache.drying.maxGust} km/h</span>
+      `;
+    } else {
+      els.dryingWindowBox.className = 'drying-box drying-box--none';
+      els.dryingWindowBox.innerHTML = `
+        <strong>未来三天先别急着洗大件</strong>
+        <span>暂未筛出连续 4 小时无雨、湿度 ≤ 75%、阵风 &lt; 40 km/h 的白天时段</span>
+      `;
+    }
   } else {
-    els.weatherDetailBody.innerHTML =
-      '<p class="small-note">暂无逐小时预报缓存，网络恢复后点右上角即可刷新。</p>';
+    els.weatherStripLine.textContent = weatherLoading ? '珠澳天气读取中…' : '珠澳天气暂未获取';
+    els.weatherStripSub.textContent = '不影响班次离线使用，联网后点右侧刷新';
+    els.adviceHeadline.textContent = weatherLoading ? '正在获取珠澳天气…' : '暂无有效天气缓存';
+    els.adviceDetail.textContent = '联网后点右上角刷新，或直接点下方官方链接查看';
+    els.lifeCityPair.innerHTML = '';
+    els.lifeHourlyStrip.innerHTML = '';
   }
 
-  if (cache?.fetchedAt) {
-    const info = formatWeatherTimestamp(cache.fetchedAt, Date.now(), weatherFallbackOffline);
-    els.settingsWeatherInfo.textContent = `天气缓存状态：${info.label}（来源：Open-Meteo）`;
-  } else {
-    els.settingsWeatherInfo.textContent = '天气缓存状态：尚无缓存';
-  }
+  els.settingsWeatherInfo.textContent = cache?.fetchedAt
+    ? `天气缓存状态：${ts.label}（Open-Meteo 直连）`
+    : '天气缓存状态：尚无缓存';
 }
 
 async function refreshWeather({ force = false, silent = true } = {}) {
@@ -511,15 +590,99 @@ async function refreshWeather({ force = false, silent = true } = {}) {
     renderWeather();
     if (!silent) {
       showToast(
-        appState.weatherCache
-          ? '天气刷新超时，已保留本地缓存'
-          : '暂未连上天气接口，不影响班次使用'
+        appState.weatherCache ? '刷新超时，已保留本地缓存' : '暂未连上天气接口，不影响班次使用'
       );
     }
   }
 }
 
-/* Reusable Shift Keypad Builder */
+/* Personal Recurring Tasks */
+function renderTasks() {
+  const tasks = [...(appState.tasks || [])].sort(
+    (a, b) => Number(a.done) - Number(b.done) || (a.due || '9999').localeCompare(b.due || '9999')
+  );
+  if (tasks.length === 0) {
+    els.taskListContainer.innerHTML =
+      '<p class="roster-empty">暂无待办。点右上角「＋新建事项」可记下猫粮/猫砂、续费或个人杂事，支持每周/每月自动循环。</p>';
+    return;
+  }
+
+  const today = todayYmd();
+  const frag = document.createDocumentFragment();
+  for (const t of tasks) {
+    const row = document.createElement('div');
+    row.className = `task-row${t.done ? ' is-done' : ''}`;
+
+    const checkBtn = document.createElement('button');
+    checkBtn.type = 'button';
+    checkBtn.className = `task-check${t.done ? ' is-done' : ''}`;
+    checkBtn.setAttribute('aria-label', t.done ? `取消完成 ${t.title}` : `完成 ${t.title}`);
+    checkBtn.textContent = t.done ? '✓' : '';
+    checkBtn.addEventListener('click', () => {
+      const res = toggleTaskDone(appState, t.id);
+      if (!res.ok) return;
+      appState = saveState(appState);
+      renderTasks();
+      if (res.nextDue) {
+        showToast(`已完成，下一期已记到 ${res.nextDue}`);
+      } else {
+        showToast(res.done ? '已标记完成' : '已恢复待办');
+      }
+    });
+
+    const body = document.createElement('div');
+    body.className = 'task-body';
+    const metaParts = [];
+    if (t.due) {
+      const isOverdue = !t.done && t.due < today;
+      const dueLabel = t.due === today ? '今天' : t.due.slice(5).replace('-', '月') + '日';
+      metaParts.push(
+        isOverdue
+          ? `<span class="is-overdue">已逾期 · ${escapeHtml(dueLabel)}</span>`
+          : escapeHtml(dueLabel)
+      );
+    }
+    if (t.repeat && t.repeat !== 'once') {
+      metaParts.push(escapeHtml(TASK_REPEATS[t.repeat] || ''));
+    }
+    body.innerHTML = `<div class="task-title">${escapeHtml(t.title)}</div>${
+      metaParts.length ? `<div class="task-meta tabular">${metaParts.join(' · ')}</div>` : ''
+    }`;
+
+    const editBtn = document.createElement('button');
+    editBtn.type = 'button';
+    editBtn.className = 'task-edit-btn';
+    editBtn.textContent = '编辑';
+    editBtn.addEventListener('click', () => openTaskSheet(t.id));
+
+    row.appendChild(checkBtn);
+    row.appendChild(body);
+    row.appendChild(editBtn);
+    frag.appendChild(row);
+  }
+  els.taskListContainer.replaceChildren(frag);
+}
+
+function openTaskSheet(taskId = null) {
+  editingTaskId = taskId;
+  const existing = taskId ? appState.tasks.find((t) => t.id === taskId) : null;
+  els.taskSheetTitle.textContent = existing ? '编辑事项' : '新建事项';
+  els.taskQuickTemplates.hidden = Boolean(existing);
+  els.taskTitleInput.value = existing?.title || '';
+  els.taskDueInput.value = existing?.due || todayYmd();
+  els.taskRepeatSelect.value = existing?.repeat || 'once';
+  els.deleteTaskBtn.hidden = !existing;
+  els.taskSheetBackdrop.classList.add('is-open');
+  els.taskSheetBackdrop.setAttribute('aria-hidden', 'false');
+}
+
+function closeTaskSheet() {
+  editingTaskId = null;
+  els.taskSheetBackdrop.classList.remove('is-open');
+  els.taskSheetBackdrop.setAttribute('aria-hidden', 'true');
+}
+
+/* Reusable Shift Keypad */
 function renderShiftKeypadPair(mainEl, moreEl, activeCode, onSelect) {
   const buildBtn = (code) => {
     const btn = document.createElement('button');
@@ -540,50 +703,69 @@ function renderShiftKeypadPair(mainEl, moreEl, activeCode, onSelect) {
   moreEl.replaceChildren(moreFrag);
 }
 
-/* Single Day Bottom Sheet */
+/* Anti-Misclick Day Edit Sheet (Draft -> Explicit Save) */
 function openDaySheet(year, month, day) {
-  editingDate = { year, month, day };
+  const activePerson = getActivePerson(appState);
+  const monthKey = formatMonthKey(year, month);
+  const entry = getPersonMonthDays(appState, activePerson.id, monthKey)[String(day)];
+  dayDraft = {
+    year,
+    month,
+    day,
+    origCode: entry?.code || '',
+    origMemo: entry?.memo || '',
+    code: entry?.code || '',
+    memo: entry?.memo || ''
+  };
   renderDaySheet();
   els.daySheetBackdrop.classList.add('is-open');
   els.daySheetBackdrop.setAttribute('aria-hidden', 'false');
 }
 
 function closeDaySheet() {
-  editingDate = null;
+  dayDraft = null;
   els.daySheetBackdrop.classList.remove('is-open');
   els.daySheetBackdrop.setAttribute('aria-hidden', 'true');
 }
 
 function renderDaySheet() {
-  if (!editingDate) return;
+  if (!dayDraft) return;
   const activePerson = getActivePerson(appState);
-  const { year, month, day } = editingDate;
-  const monthKey = formatMonthKey(year, month);
-  const entry = getPersonMonthDays(appState, activePerson.id, monthKey)[String(day)];
-  const currentCode = entry?.code || '';
-  const currentDef = getShiftDef(currentCode, appState.shiftDefs);
+  const weekday = getWeekdayLabel(
+    getWeekdayOfDate(dayDraft.year, dayDraft.month, dayDraft.day)
+  );
+  const draftDef = getShiftDef(dayDraft.code, appState.shiftDefs);
 
-  const weekday = getWeekdayLabel(getWeekdayOfDate(year, month, day));
-  els.sheetDateTitle.textContent = `${activePerson.name} · ${month}月${day}日 ${weekday}`;
-  els.sheetShiftMeta.textContent = currentDef
-    ? `${getShiftChipText(currentCode, appState.shiftDefs)} · ${formatShiftTimeRange(currentDef)}`
+  els.sheetDateTitle.textContent = `修改 ${activePerson.name} · ${dayDraft.month}月${dayDraft.day}日 ${weekday}`;
+  els.sheetShiftMeta.textContent = draftDef
+    ? `${getShiftChipText(dayDraft.code, appState.shiftDefs)} · ${formatShiftTimeRange(draftDef)}`
     : '未排班';
 
-  els.dayMemoInput.value = entry?.memo || '';
-  els.sheetOriginalHint.textContent =
-    entry?.originalCode && entry.originalCode !== currentCode
-      ? `已调班（原：${entry.originalCode} → 现：${currentCode || '清空'}）`
-      : '';
+  if (els.dayMemoInput.value !== dayDraft.memo) {
+    els.dayMemoInput.value = dayDraft.memo;
+  }
+
+  const changedParts = [];
+  if (dayDraft.code !== dayDraft.origCode) {
+    changedParts.push(`班次：${dayDraft.origCode || '未排'} → ${dayDraft.code || '清空'}`);
+  }
+  if (dayDraft.memo.trim() !== dayDraft.origMemo.trim()) {
+    changedParts.push('备忘已调整');
+  }
+  if (changedParts.length > 0) {
+    els.dayDraftBanner.textContent = `待保存（${changedParts.join('；')}）— 点右下角「保存修改」生效`;
+    els.dayDraftBanner.hidden = false;
+  } else {
+    els.dayDraftBanner.hidden = true;
+  }
 
   renderShiftKeypadPair(
     els.dayShiftKeypadMain,
     els.dayShiftKeypadMore,
-    currentCode,
+    dayDraft.code,
     (code) => {
-      setPersonDayShift(appState, activePerson.id, monthKey, day, code);
-      appState = saveState(appState);
+      dayDraft.code = code;
       renderDaySheet();
-      renderAll();
     }
   );
 }
@@ -695,9 +877,7 @@ function renderRapidPanel() {
         showToast(`${getPersonById(appState, rapidPersonId).name} ${viewMonth}月已填完`);
       }
       renderRapidPanel();
-      renderCalendar();
-      renderTodayTomorrow();
-      renderDayRoster();
+      renderAll();
     }
   );
 }
@@ -768,7 +948,6 @@ function handleParseBatchImport() {
 
   pendingBatchEntries = result.entries;
   els.applyBatchImportBtn.disabled = false;
-
   const warningHtml =
     result.warnings.length > 0
       ? `<div style="color:var(--accent);font-size:11.5px;">${escapeHtml(
@@ -897,6 +1076,17 @@ function renderShiftDefEditor() {
 }
 
 function bindEvents() {
+  els.navShiftBtn.addEventListener('click', () => switchMainView('shift'));
+  els.navLifeBtn.addEventListener('click', () => switchMainView('life'));
+  els.weatherStripJumpBtn.addEventListener('click', () => switchMainView('life'));
+
+  els.weatherRefreshBtn.addEventListener('click', () =>
+    refreshWeather({ force: true, silent: false })
+  );
+  els.lifeRefreshWeatherBtn.addEventListener('click', () =>
+    refreshWeather({ force: true, silent: false })
+  );
+
   els.prevMonthBtn.addEventListener('click', () => {
     const next = shiftMonth(viewYear, viewMonth, -1);
     viewYear = next.year;
@@ -921,81 +1111,100 @@ function bindEvents() {
     renderAll();
   });
 
-  els.quickAddPersonBtn.addEventListener('click', () => {
-    openSettings();
-    setTimeout(() => els.newPersonNameInput.focus(), 180);
-  });
-
-  els.todayCard.addEventListener('click', () => {
-    const now = getZhuhaiDateParts();
-    viewYear = now.year;
-    viewMonth = now.month;
-    selectedDay = now.day;
-    renderAll();
-    openDaySheet(now.year, now.month, now.day);
-  });
-
-  els.tomorrowCard.addEventListener('click', () => {
-    const now = getZhuhaiDateParts();
-    const tm = getAdjacentDate(now.year, now.month, now.day, 1);
-    viewYear = tm.year;
-    viewMonth = tm.month;
-    selectedDay = tm.day;
-    renderAll();
-    openDaySheet(tm.year, tm.month, tm.day);
-  });
-
+  // Explicit single-day edit button (only way to enter day edit sheet)
   els.rosterEditDayBtn.addEventListener('click', () => {
     openDaySheet(viewYear, viewMonth, selectedDay);
   });
 
-  els.weatherToggleBtn.addEventListener('click', () => {
-    const nextOpen = els.weatherDetail.hidden;
-    els.weatherDetail.hidden = !nextOpen;
-    els.weatherToggleBtn.setAttribute('aria-expanded', String(nextOpen));
-  });
-
-  els.weatherRefreshBtn.addEventListener('click', () => {
-    refreshWeather({ force: true, silent: false });
-  });
-
-  els.closeDaySheetBtn.addEventListener('click', closeDaySheet);
+  // Anti-misclick Day Sheet controls: Cancel discards draft, Save commits
+  els.cancelDaySheetBtn.addEventListener('click', closeDaySheet);
   els.daySheetBackdrop.addEventListener('click', (e) => {
     if (e.target === els.daySheetBackdrop) closeDaySheet();
   });
 
   els.dayMemoInput.addEventListener('input', () => {
-    if (!editingDate) return;
-    const monthKey = formatMonthKey(editingDate.year, editingDate.month);
-    setPersonDayMemo(
-      appState,
-      appState.activePersonId,
-      monthKey,
-      editingDate.day,
-      els.dayMemoInput.value
-    );
-    appState = saveState(appState);
-    renderAll();
+    if (!dayDraft) return;
+    dayDraft.memo = els.dayMemoInput.value;
+    renderDaySheet();
   });
 
   els.clearMemoBtn.addEventListener('click', () => {
-    if (!editingDate) return;
+    if (!dayDraft) return;
+    dayDraft.memo = '';
     els.dayMemoInput.value = '';
-    const monthKey = formatMonthKey(editingDate.year, editingDate.month);
-    setPersonDayMemo(appState, appState.activePersonId, monthKey, editingDate.day, '');
-    appState = saveState(appState);
-    renderAll();
+    renderDaySheet();
   });
 
   els.clearDayShiftBtn.addEventListener('click', () => {
-    if (!editingDate) return;
-    const monthKey = formatMonthKey(editingDate.year, editingDate.month);
-    setPersonDayShift(appState, appState.activePersonId, monthKey, editingDate.day, '');
-    appState = saveState(appState);
+    if (!dayDraft) return;
+    dayDraft.code = '';
     renderDaySheet();
-    renderAll();
   });
 
+  els.saveDaySheetBtn.addEventListener('click', () => {
+    if (!dayDraft) return;
+    const monthKey = formatMonthKey(dayDraft.year, dayDraft.month);
+    setPersonDayShift(appState, appState.activePersonId, monthKey, dayDraft.day, dayDraft.code);
+    setPersonDayMemo(appState, appState.activePersonId, monthKey, dayDraft.day, dayDraft.memo);
+    appState = saveState(appState);
+    const savedLabel = `${dayDraft.month}月${dayDraft.day}日`;
+    closeDaySheet();
+    renderAll();
+    showToast(`已保存 ${savedLabel} 修改`);
+  });
+
+  // Task Sheet controls (Explicit Save / Delete with confirm)
+  els.openNewTaskBtn.addEventListener('click', () => openTaskSheet(null));
+  els.cancelTaskSheetBtn.addEventListener('click', closeTaskSheet);
+  els.taskSheetBackdrop.addEventListener('click', (e) => {
+    if (e.target === els.taskSheetBackdrop) closeTaskSheet();
+  });
+
+  els.taskQuickTemplates.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-tpl]');
+    if (!btn) return;
+    const map = {
+      cat: { title: '核对五只猫的猫粮与猫砂余量', repeat: 'week' },
+      sub: { title: '检查会员 / 境外保号卡续费', repeat: 'month' },
+      roster: { title: '核对并录入下月排班表', repeat: 'month' }
+    };
+    const tpl = map[btn.dataset.tpl];
+    if (!tpl) return;
+    els.taskTitleInput.value = tpl.title;
+    els.taskRepeatSelect.value = tpl.repeat;
+  });
+
+  els.saveTaskBtn.addEventListener('click', () => {
+    const title = els.taskTitleInput.value.trim();
+    if (!title) {
+      els.taskTitleInput.focus();
+      showToast('请先填写事项内容');
+      return;
+    }
+    const due = els.taskDueInput.value.trim();
+    const repeat = els.taskRepeatSelect.value;
+    if (repeat !== 'once' && !due) {
+      showToast('循环事项请选一个开始日期');
+      return;
+    }
+    upsertTask(appState, { id: editingTaskId, title, due, repeat });
+    appState = saveState(appState);
+    closeTaskSheet();
+    renderTasks();
+    showToast('事项已保存');
+  });
+
+  els.deleteTaskBtn.addEventListener('click', () => {
+    if (!editingTaskId) return;
+    if (!window.confirm('确定删除这条待办事项吗？')) return;
+    removeTask(appState, editingTaskId);
+    appState = saveState(appState);
+    closeTaskSheet();
+    renderTasks();
+    showToast('已删除事项');
+  });
+
+  // Importer
   els.openImportBtn.addEventListener('click', () => openImportModal('image'));
   els.closeImportBtn.addEventListener('click', closeImportModal);
   els.rapidDoneBtn.addEventListener('click', closeImportModal);
@@ -1093,6 +1302,7 @@ function bindEvents() {
     closeImportModal();
   });
 
+  // Settings
   els.openSettingsBtn.addEventListener('click', openSettings);
   els.closeSettingsBtn.addEventListener('click', closeSettings);
   els.settingsBackdrop.addEventListener('click', (e) => {
@@ -1120,11 +1330,7 @@ function bindEvents() {
       return;
     }
     const role = els.newPersonRoleSelect.value;
-    const person = upsertPerson(appState, {
-      name,
-      role,
-      showAlarms: false
-    });
+    const person = upsertPerson(appState, { name, role, showAlarms: false });
     appState = saveState(appState);
     els.newPersonNameInput.value = '';
     renderPeopleManager();
@@ -1196,7 +1402,7 @@ function bindEvents() {
     renderPeopleManager();
     renderShiftDefEditor();
     renderAll();
-    showToast(`已恢复 ${parsed.peopleCount} 位成员数据`);
+    showToast(`已恢复 ${parsed.peopleCount} 位成员与 ${parsed.taskCount} 条待办`);
   });
 
   els.clearCurrentMonthBtn.addEventListener('click', () => {
@@ -1225,13 +1431,13 @@ function bindEvents() {
     } catch {
       // Proceed to reload anyway.
     }
-    const cleanUrl = `${location.origin}${location.pathname}?v=${Date.now()}`;
-    location.replace(cleanUrl);
+    location.replace(`${location.origin}${location.pathname}?v=${Date.now()}`);
   });
 
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       closeDaySheet();
+      closeTaskSheet();
       closeSettings();
       if (!els.importModal.hidden) closeImportModal();
     }
@@ -1262,6 +1468,7 @@ function registerServiceWorker() {
 }
 
 bindEvents();
+switchMainView('shift');
 renderAll();
 refreshWeather({ force: false, silent: true });
 registerServiceWorker();

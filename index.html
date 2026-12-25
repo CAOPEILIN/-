@@ -6,10 +6,10 @@
       name="viewport"
       content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover"
     />
-    <title>当月班次 · 珠澳随身助手</title>
+    <title>当月班次 · 珠澳生活助手</title>
     <meta
       name="description"
-      content="面向 iPhone 独立离线运行的当月班次、三段式闹钟、同班同事名单与珠海澳门双城天气助手。"
+      content="脱离代理独立离线运行的个人排班、同班名单、珠澳天气晾衣参考与循环待办助手。"
     />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-title" content="当月班次" />
@@ -27,10 +27,10 @@
     <link rel="manifest" href="./manifest.webmanifest" />
     <link rel="apple-touch-icon" href="./assets/apple-touch-icon.png" />
     <link rel="icon" type="image/png" href="./assets/icon-192.png" />
-    <link rel="stylesheet" href="./css/app.css?v=201" />
+    <link rel="stylesheet" href="./css/app.css?v=300" />
     <script>
       (function () {
-        var TARGET_CACHE = 'shift-hub-v2.0.1';
+        var TARGET_CACHE = 'shift-hub-v3.0.0';
         if (!('caches' in window)) return;
         caches.keys().then(function (keys) {
           var stale = keys.filter(function (k) {
@@ -41,8 +41,8 @@
             if ('serviceWorker' in navigator) {
               navigator.serviceWorker.getRegistrations().then(function (regs) {
                 Promise.all(regs.map(function (r) { return r.update(); })).finally(function () {
-                  if (!sessionStorage.getItem('sw_upgraded_201')) {
-                    sessionStorage.setItem('sw_upgraded_201', '1');
+                  if (!sessionStorage.getItem('sw_upgraded_300')) {
+                    sessionStorage.setItem('sw_upgraded_300', '1');
                     location.reload();
                   }
                 });
@@ -56,31 +56,24 @@
   <body>
     <main class="app-shell">
       <header class="top-bar">
-        <div class="month-nav">
-          <h1 id="monthTitle" class="month-title tabular">2026年12月</h1>
+        <div class="view-tabs" role="tablist" aria-label="主视图切换">
           <button
-            id="prevMonthBtn"
-            class="icon-btn"
+            id="navShiftBtn"
+            class="view-tab-btn is-active"
             type="button"
-            aria-label="上个月"
+            role="tab"
+            aria-selected="true"
           >
-            ‹
+            班次
           </button>
           <button
-            id="nextMonthBtn"
-            class="icon-btn"
+            id="navLifeBtn"
+            class="view-tab-btn"
             type="button"
-            aria-label="下个月"
+            role="tab"
+            aria-selected="false"
           >
-            ›
-          </button>
-          <button
-            id="backTodayBtn"
-            class="pill-btn pill-btn--ghost"
-            type="button"
-            hidden
-          >
-            回本月
+            生活
           </button>
         </div>
 
@@ -92,42 +85,26 @@
             id="openSettingsBtn"
             class="icon-btn"
             type="button"
-            aria-label="设置"
+            aria-label="设置与成员管理"
           >
             ⚙
           </button>
         </div>
       </header>
 
-      <!-- Person Switcher -->
-      <nav class="person-bar" aria-label="切换查看成员">
-        <span class="person-label">看谁的班</span>
-        <div id="personList" class="person-list" role="group"></div>
-        <button id="quickAddPersonBtn" class="person-add-btn" type="button">＋成员</button>
-      </nav>
+      <!-- VIEW 1: SHIFT (Default Main Screen, Naiwa 1.0 inspired, Strictly Read-Only Taps) -->
+      <div id="shiftView" class="view-panel">
+        <nav class="person-bar" aria-label="切换查看成员">
+          <span class="person-label">看谁的班</span>
+          <div id="personList" class="person-list" role="group"></div>
+        </nav>
 
-      <!-- Compact Dual-City Weather -->
-      <section class="weather-card" aria-label="珠海与澳门天气">
-        <div class="weather-bar">
-          <button
-            id="weatherToggleBtn"
-            class="weather-cities"
-            type="button"
-            aria-expanded="false"
-            aria-controls="weatherDetail"
-          >
-            <div class="weather-line tabular" id="zhuhaiWeatherLine">
-              <span class="weather-city-name">珠海</span>
-              <span class="weather-temp">--°</span>
-              <span class="weather-desc">读取中</span>
-            </div>
-            <div class="weather-line tabular" id="macaoWeatherLine">
-              <span class="weather-city-name">澳门</span>
-              <span class="weather-temp">--°</span>
-              <span class="weather-desc">读取中</span>
-            </div>
+        <!-- Compact Zhuhai/Macao Weather Strip (Tap to jump to Life details) -->
+        <section class="weather-strip" aria-label="珠澳天气简报">
+          <button id="weatherStripJumpBtn" class="weather-strip-main" type="button">
+            <div id="weatherStripLine" class="weather-strip-line tabular">珠澳天气读取中…</div>
+            <div id="weatherStripSub" class="weather-strip-sub">点此查看穿衣建议与阳台晾衣窗口</div>
           </button>
-
           <button
             id="weatherRefreshBtn"
             class="weather-refresh-btn tabular"
@@ -137,107 +114,155 @@
             <span class="refresh-icon" aria-hidden="true">⟳</span>
             <span id="weatherStatusText">更新中</span>
           </button>
-        </div>
+        </section>
 
-        <div id="weatherDetail" class="weather-detail" hidden>
-          <div id="weatherDetailBody"></div>
-        </div>
-      </section>
-
-      <!-- Today + Tomorrow Cards (with 3-stage alarms) -->
-      <section class="brief-stack" aria-label="今天与明天班次">
-        <button id="todayCard" class="day-summary-card" type="button" aria-label="编辑今日班次和备忘">
-          <div class="summary-row-top">
-            <div class="summary-date-group">
-              <span class="summary-tag">今天</span>
-              <span id="todayDateText" class="summary-date tabular">--月--日</span>
-              <span id="todayWeekdayText" class="summary-weekday">周-</span>
+        <!-- Read-Only Today & Tomorrow Cards -->
+        <section class="brief-stack" aria-label="今天与明天班次">
+          <article class="day-card">
+            <div class="day-card-top">
+              <div class="day-card-date tabular">
+                <span class="day-tag">今天</span>
+                <strong id="todayDateText">--月--日</strong>
+                <span id="todayWeekdayText">周-</span>
+              </div>
+              <span id="todayStatusBadge" class="status-badge tone--unset">未排班</span>
             </div>
-            <span id="todayShiftChip" class="shift-chip tone--unset">未排班</span>
-          </div>
-          <div class="summary-row-mid">
-            <span id="todayTimeText" class="summary-time tabular">点此或下方日期设置班次</span>
+            <div class="day-card-body">
+              <div id="todayShiftTitle" class="hero-shift-name">未排班</div>
+              <div id="todayTimeText" class="hero-shift-time tabular">可点右上角「录入」导入当月</div>
+            </div>
             <div id="todayAlarms" class="alarm-strip tabular" hidden></div>
-          </div>
-          <div id="todayMemoLine" class="today-memo" hidden></div>
-        </button>
+            <div id="todayMemoLine" class="day-memo-line" hidden></div>
+          </article>
 
-        <button id="tomorrowCard" class="day-summary-card day-summary-card--tomorrow" type="button" aria-label="编辑明日班次和备忘">
-          <div class="summary-row-top">
-            <div class="summary-date-group">
-              <span class="summary-tag summary-tag--muted">明天</span>
-              <span id="tomorrowDateText" class="summary-date tabular">--月--日</span>
-              <span id="tomorrowWeekdayText" class="summary-weekday">周-</span>
+          <article class="day-card day-card--tomorrow">
+            <div class="day-card-top">
+              <div class="day-card-date tabular">
+                <span class="day-tag day-tag--muted">明天</span>
+                <strong id="tomorrowDateText">--月--日</strong>
+                <span id="tomorrowWeekdayText">周-</span>
+              </div>
+              <span id="tomorrowStatusBadge" class="status-badge tone--unset">未排班</span>
             </div>
-            <span id="tomorrowShiftChip" class="shift-chip tone--unset">未排班</span>
-          </div>
-          <div class="summary-row-mid">
-            <span id="tomorrowTimeText" class="summary-time tabular">未排班</span>
+            <div class="day-card-body">
+              <div id="tomorrowShiftTitle" class="hero-shift-name">未排班</div>
+              <div id="tomorrowTimeText" class="hero-shift-time tabular">暂未排班</div>
+            </div>
             <div id="tomorrowAlarms" class="alarm-strip tabular" hidden></div>
+            <div id="tomorrowMemoLine" class="day-memo-line" hidden></div>
+          </article>
+        </section>
+
+        <!-- Monthly Calendar (Tap ONLY selects date to view coworker roster; never edits!) -->
+        <section class="calendar-card" aria-label="当月排班月历">
+          <div class="cal-head">
+            <div class="cal-month-nav">
+              <button id="prevMonthBtn" class="cal-nav-btn" type="button" aria-label="上个月">‹</button>
+              <h1 id="monthTitle" class="cal-month-title tabular">2026年12月</h1>
+              <button id="nextMonthBtn" class="cal-nav-btn" type="button" aria-label="下个月">›</button>
+              <button id="backTodayBtn" class="pill-btn pill-btn--ghost" type="button" hidden>回本月</button>
+            </div>
+            <div class="cal-legend-dots">
+              <span class="cal-legend-item"><i class="legend-dot" style="background:var(--tone-c-dot)"></i>C</span>
+              <span class="cal-legend-item"><i class="legend-dot" style="background:var(--tone-j1-dot)"></i>J1</span>
+              <span class="cal-legend-item"><i class="legend-dot" style="background:var(--tone-m-dot)"></i>M</span>
+              <span class="cal-legend-item"><i class="legend-dot" style="background:var(--tone-rest-dot)"></i>休</span>
+            </div>
           </div>
-          <div id="tomorrowMemoLine" class="today-memo" hidden></div>
-        </button>
-      </section>
 
-      <!-- Monthly Calendar Grid -->
-      <section class="calendar-card" aria-label="当月排班月历">
-        <div class="cal-legend">
-          <div class="cal-legend-dots">
-            <span class="cal-legend-item"><i class="legend-dot" style="background:var(--tone-c-dot)"></i>C早</span>
-            <span class="cal-legend-item"><i class="legend-dot" style="background:var(--tone-j1-dot)"></i>J1午</span>
-            <span class="cal-legend-item"><i class="legend-dot" style="background:var(--tone-m-dot)"></i>M夜</span>
-            <span class="cal-legend-item"><i class="legend-dot" style="background:var(--tone-rest-dot)"></i>休假</span>
+          <div class="weekdays-row" aria-hidden="true">
+            <span>一</span>
+            <span>二</span>
+            <span>三</span>
+            <span>四</span>
+            <span>五</span>
+            <span>六</span>
+            <span>日</span>
           </div>
-          <span class="cal-legend-hint">点看名单 · 再点改</span>
-        </div>
-        <div class="weekdays-row" aria-hidden="true">
-          <span>一</span>
-          <span>二</span>
-          <span>三</span>
-          <span>四</span>
-          <span>五</span>
-          <span>六</span>
-          <span>日</span>
-        </div>
-        <div id="calendarGrid" class="calendar-grid"></div>
-      </section>
+          <div id="calendarGrid" class="calendar-grid"></div>
+        </section>
 
-      <!-- 6-cell Monthly Stats (supports 0.5 day counts) -->
-      <section id="statsGrid" class="stats-grid tabular" aria-label="当月班次统计">
-        <div class="stat-chip"><b id="statC">0</b><span>C 早班</span></div>
-        <div class="stat-chip"><b id="statJ1">0</b><span>J1 午班</span></div>
-        <div class="stat-chip"><b id="statM">0</b><span>M/N 夜</span></div>
-        <div class="stat-chip"><b id="statDO">0</b><span>DO 休</span></div>
-        <div class="stat-chip"><b id="statPH">0</b><span>PH 假</span></div>
-        <div class="stat-chip"><b id="statAL">0</b><span>AL 年</span></div>
-      </section>
+        <!-- 6-Cell Monthly Stats (Supports 0.5 day half-leave counts) -->
+        <section class="stats-grid tabular" aria-label="当月班次统计">
+          <div class="stat-chip"><b id="statC">0</b><span>C 早班</span></div>
+          <div class="stat-chip"><b id="statJ1">0</b><span>J1 午班</span></div>
+          <div class="stat-chip"><b id="statM">0</b><span>M/N 夜</span></div>
+          <div class="stat-chip"><b id="statDO">0</b><span>DO 休</span></div>
+          <div class="stat-chip"><b id="statPH">0</b><span>PH 假</span></div>
+          <div class="stat-chip"><b id="statAL">0</b><span>AL 年</span></div>
+        </section>
 
-      <!-- Selected Day Coworker Roster Card -->
-      <section id="dayRosterCard" class="roster-card" aria-label="当天同班名单">
-        <div class="roster-head">
-          <span id="rosterDateTitle" class="roster-date-title tabular">当天班次名单</span>
-          <button id="rosterEditDayBtn" class="roster-edit-btn" type="button">
-            改这天班次 / 备忘
-          </button>
-        </div>
-        <div id="rosterLines" class="roster-lines"></div>
-      </section>
+        <!-- Selected Day Coworker Roster (Read-Only + Explicit "修改这天" button) -->
+        <section class="roster-card" aria-label="当天同班名单">
+          <div class="roster-head">
+            <span id="rosterDateTitle" class="roster-date-title tabular">当天名单</span>
+            <button id="rosterEditDayBtn" class="roster-edit-btn" type="button">
+              修改这天
+            </button>
+          </div>
+          <div id="selectedDayMemo" class="day-memo-line" hidden></div>
+          <div id="rosterLines" class="roster-lines"></div>
+        </section>
+      </div>
+
+      <!-- VIEW 2: LIFE (Proxy-Free Zhuhai/Macao Outing & Drying Advice + Personal Recurring Tasks) -->
+      <div id="lifeView" class="view-panel" hidden>
+        <section class="life-card" aria-label="珠澳出门与阳台参考">
+          <div class="life-card-head">
+            <h2>珠澳出门与阳台参考</h2>
+            <button id="lifeRefreshWeatherBtn" class="weather-refresh-btn tabular" type="button">
+              <span class="refresh-icon" aria-hidden="true">⟳</span>
+              <span id="lifeWeatherTime">更新中</span>
+            </button>
+          </div>
+
+          <div>
+            <p id="adviceHeadline" class="advice-headline">正在获取珠澳天气…</p>
+            <p id="adviceDetail" class="advice-sub">仅请求公开气象接口，无需代理或定位</p>
+          </div>
+
+          <div id="lifeCityPair" class="city-pair tabular"></div>
+          <div id="lifeHourlyStrip" class="hourly-strip tabular"></div>
+          <div id="dryingWindowBox" class="drying-box drying-box--none">
+            <strong>阳台晾衣窗口计算中…</strong>
+            <span>按珠海白天连续 4 小时无雨、低湿、弱风自动筛选</span>
+          </div>
+
+          <div class="official-links">
+            <a class="official-pill" href="https://www.fsm.gov.mo/psp/pspmonitor/mobile/PortasdoCerco.aspx" target="_blank" rel="noopener noreferrer">关闸现场 ↗</a>
+            <a class="official-pill" href="https://www.fsm.gov.mo/psp/pspmonitor/mobile/Qingmao.aspx" target="_blank" rel="noopener noreferrer">青茂现场 ↗</a>
+            <a class="official-pill" href="https://www.smg.gov.mo/zh-hant" target="_blank" rel="noopener noreferrer">澳门气象局 ↗</a>
+          </div>
+        </section>
+
+        <section class="life-card" aria-label="个人循环待办">
+          <div class="life-card-head">
+            <h2>个人循环待办</h2>
+            <button id="openNewTaskBtn" class="btn btn--sm btn--primary" type="button">
+              ＋新建事项
+            </button>
+          </div>
+          <div id="taskListContainer" class="task-list"></div>
+        </section>
+      </div>
     </main>
 
-    <!-- Single Day Bottom Sheet -->
+    <!-- Explicit Anti-Misclick Day Edit Sheet (Must tap 保存修改 to commit!) -->
     <div id="daySheetBackdrop" class="backdrop" aria-hidden="true">
       <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheetDateTitle">
         <div class="sheet-handle"></div>
         <div class="sheet-header">
           <div>
-            <h2 id="sheetDateTitle" class="sheet-title tabular">12月25日 周五</h2>
-            <p id="sheetShiftMeta" class="sheet-subtitle tabular">未排班</p>
+            <h2 id="sheetDateTitle" class="sheet-title tabular">修改排班</h2>
+            <p id="sheetShiftMeta" class="sheet-subtitle tabular">点选后需按「保存修改」才会生效</p>
           </div>
-          <button id="closeDaySheetBtn" class="pill-btn" type="button">完成</button>
+          <button id="cancelDaySheetBtn" class="pill-btn" type="button">取消</button>
         </div>
 
+        <div id="dayDraftBanner" class="draft-banner" hidden></div>
+
         <div>
-          <span class="field-label">常用班次（点击即保存）</span>
+          <span class="field-label">常用班次（预览，未保存前不会改动）</span>
           <div id="dayShiftKeypadMain" class="shift-keypad"></div>
         </div>
 
@@ -263,9 +288,67 @@
 
         <div class="sheet-footer">
           <button id="clearDayShiftBtn" class="btn btn--sm btn--danger" type="button">
-            清除当日班次
+            清当日班次
           </button>
-          <span id="sheetOriginalHint" class="small-note"></span>
+          <button id="saveDaySheetBtn" class="btn btn--primary" type="button">
+            保存修改
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Explicit Task Add/Edit Sheet (Must tap 保存事项 to commit) -->
+    <div id="taskSheetBackdrop" class="backdrop" aria-hidden="true">
+      <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="taskSheetTitle">
+        <div class="sheet-handle"></div>
+        <div class="sheet-header">
+          <div>
+            <h2 id="taskSheetTitle" class="sheet-title">新建事项</h2>
+            <p class="sheet-subtitle">循环事项勾选完成后会自动生成下一期</p>
+          </div>
+          <button id="cancelTaskSheetBtn" class="pill-btn" type="button">取消</button>
+        </div>
+
+        <div id="taskQuickTemplates" class="tpl-row">
+          <button class="btn btn--sm" type="button" data-tpl="cat">猫粮 / 猫砂余量</button>
+          <button class="btn btn--sm" type="button" data-tpl="sub">会员 / 保号续费</button>
+          <button class="btn btn--sm" type="button" data-tpl="roster">核对下月排班</button>
+        </div>
+
+        <div>
+          <label class="field-label" for="taskTitleInput">事项内容</label>
+          <input
+            id="taskTitleInput"
+            class="text-input"
+            type="text"
+            maxlength="120"
+            placeholder="例如：检查五只猫的猫砂和猫粮"
+          />
+        </div>
+
+        <div class="grid-2">
+          <div>
+            <label class="field-label" for="taskDueInput">日期（可选）</label>
+            <input id="taskDueInput" class="text-input tabular" type="date" />
+          </div>
+          <div>
+            <label class="field-label" for="taskRepeatSelect">重复周期</label>
+            <select id="taskRepeatSelect" class="text-input">
+              <option value="once">不重复</option>
+              <option value="week">每周</option>
+              <option value="month">每月</option>
+              <option value="year">每年</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="sheet-footer">
+          <button id="deleteTaskBtn" class="btn btn--sm btn--danger" type="button" hidden>
+            删除事项
+          </button>
+          <button id="saveTaskBtn" class="btn btn--primary" type="button">
+            保存事项
+          </button>
         </div>
       </div>
     </div>
@@ -275,31 +358,13 @@
       <div class="modal-topbar">
         <button id="closeImportBtn" class="pill-btn" type="button">关闭</button>
         <div class="segmented" role="tablist">
-          <button
-            id="tabImageBtn"
-            class="segmented-btn is-active"
-            type="button"
-            role="tab"
-            aria-selected="true"
-          >
+          <button id="tabImageBtn" class="segmented-btn is-active" type="button" role="tab" aria-selected="true">
             排班图速填
           </button>
-          <button
-            id="tabTextBtn"
-            class="segmented-btn"
-            type="button"
-            role="tab"
-            aria-selected="false"
-          >
+          <button id="tabTextBtn" class="segmented-btn" type="button" role="tab" aria-selected="false">
             单人文本
           </button>
-          <button
-            id="tabBatchBtn"
-            class="segmented-btn"
-            type="button"
-            role="tab"
-            aria-selected="false"
-          >
+          <button id="tabBatchBtn" class="segmented-btn" type="button" role="tab" aria-selected="false">
             批量同事
           </button>
         </div>
@@ -307,7 +372,6 @@
       </div>
 
       <div class="importer-body">
-        <!-- Tab 1: Image Reference Rapid Input -->
         <div id="imageImporterTab" class="importer-tab">
           <div id="imageStageWrap" class="image-stage-wrap">
             <div id="imageStageEmpty" class="image-stage-empty">
@@ -350,7 +414,6 @@
           </div>
         </div>
 
-        <!-- Tab 2: Single Person Text Paste -->
         <div id="textImporterTab" class="importer-tab" hidden>
           <div class="text-import-wrap">
             <div class="rapid-target-row">
@@ -359,32 +422,24 @@
             </div>
             <div class="hint-box">
               按日顺序粘贴整月班次（空格/逗号/换行分隔），支持 <code>DO/AL</code>、<code>AL/NP</code>：<br />
-              <code>C C C C C DO J1 J1 ... M M</code><br />
-              也支持指定日期：<code>1:C 6:DO 20:PH 29:AL</code>。
+              <code>C C C C C DO J1 J1 ... M M</code>
             </div>
-            <textarea
-              id="textImportInput"
-              class="text-area"
-              placeholder="在此粘贴单人当月班次..."
-            ></textarea>
+            <textarea id="textImportInput" class="text-area" placeholder="在此粘贴单人当月班次..."></textarea>
             <div id="textImportPreview" class="preview-box" hidden></div>
             <div class="rapid-actions">
               <button id="parseTextBtn" class="btn" type="button">解析预览</button>
-              <button id="applyTextImportBtn" class="btn btn--primary" type="button" disabled>
-                写入当月
-              </button>
+              <button id="applyTextImportBtn" class="btn btn--primary" type="button" disabled>写入当月</button>
             </div>
           </div>
         </div>
 
-        <!-- Tab 3: Batch Coworker Roster Paste -->
         <div id="batchImporterTab" class="importer-tab" hidden>
           <div class="text-import-wrap">
             <div class="hint-box">
-              每行一人，格式 <code>姓名: C C J1 DO ...</code>，一次导入整组同事当月班表（仅存本机，不上传）：<br />
-              · 姓名后加 <code>[闹钟]</code>：顶部可切换 + 显示三段闹钟<br />
-              · 普通 <code>姓名:</code>：顶部可切换查看，不显示闹钟<br />
-              · 姓名后加 <code>*</code>：仅出现在「当天同班名单」里，不占顶部按钮
+              每行一人，格式 <code>姓名: C C J1 DO ...</code>（仅存本机，不上传）：<br />
+              · 加 <code>[闹钟]</code>：顶部可切换 + 显示三段闹钟<br />
+              · 普通 <code>姓名:</code>：顶部可切换，不显示闹钟<br />
+              · 加 <code>*</code>：仅出现在「当天名单」里
             </div>
             <textarea
               id="batchImportInput"
@@ -394,9 +449,7 @@
             <div id="batchImportPreview" class="preview-box" hidden></div>
             <div class="rapid-actions">
               <button id="parseBatchBtn" class="btn" type="button">解析名单</button>
-              <button id="applyBatchImportBtn" class="btn btn--primary" type="button" disabled>
-                批量写入当月
-              </button>
+              <button id="applyBatchImportBtn" class="btn btn--primary" type="button" disabled>批量写入当月</button>
             </div>
           </div>
         </div>
@@ -409,14 +462,14 @@
         <div class="sheet-handle"></div>
         <div class="sheet-header">
           <div>
-            <h2 id="settingsTitle" class="sheet-title">设置与成员管理</h2>
-            <p class="sheet-subtitle">所有人员、排班与备忘仅保存在你本机</p>
+            <h2 id="settingsTitle" class="sheet-title">设置与数据管理</h2>
+            <p class="sheet-subtitle">所有排班、成员与待办仅保存在你本机</p>
           </div>
           <button id="closeSettingsBtn" class="pill-btn" type="button">完成</button>
         </div>
 
         <section class="settings-section">
-          <h3>月历配色风格（点一下实时对比）</h3>
+          <h3>月历配色风格</h3>
           <div class="theme-toggle-row">
             <button id="themeMineralBtn" class="theme-choice" type="button">
               <b>宣纸矿石四色</b>
@@ -430,16 +483,10 @@
         </section>
 
         <section class="settings-section">
-          <h3>成员与同事名单（本机保存）</h3>
+          <h3>成员与同事名单</h3>
           <div id="peopleManageList" class="people-manage-list"></div>
           <div class="add-person-form">
-            <input
-              id="newPersonNameInput"
-              class="text-input"
-              type="text"
-              maxlength="16"
-              placeholder="新增成员姓名"
-            />
+            <input id="newPersonNameInput" class="text-input" type="text" maxlength="16" placeholder="新增成员姓名" />
             <select id="newPersonRoleSelect" class="rapid-person-select">
               <option value="primary">顶部可切</option>
               <option value="roster">仅名单</option>
@@ -450,17 +497,15 @@
 
         <section class="settings-section">
           <div style="display:flex;justify-content:space-between;align-items:center;">
-            <h3>班次上下班时间（已按前厅 9 小时制预设）</h3>
+            <h3>班次时间（前厅 9 小时制）</h3>
             <button id="resetShiftDefsBtn" class="btn btn--sm" type="button">恢复默认</button>
           </div>
           <div id="shiftDefList" class="shift-def-list"></div>
-          <button id="saveShiftDefsBtn" class="btn btn--primary btn--sm" type="button">
-            保存班次时间
-          </button>
+          <button id="saveShiftDefsBtn" class="btn btn--primary btn--sm" type="button">保存班次时间</button>
         </section>
 
         <section class="settings-section">
-          <h3>本机数据备份与迁移</h3>
+          <h3>本机备份与恢复</h3>
           <div class="backup-actions">
             <button id="copyBackupBtn" class="btn btn--sm" type="button">复制备份口令</button>
             <button id="downloadBackupBtn" class="btn btn--sm" type="button">导出 JSON 文件</button>
@@ -468,27 +513,23 @@
           <textarea
             id="restoreBackupInput"
             class="text-area"
-            style="min-height:72px;"
+            style="min-height:70px;"
             placeholder="换机恢复：粘贴备份口令后点下方「导入恢复」"
           ></textarea>
           <div class="backup-actions">
-            <button id="restoreBackupBtn" class="btn btn--sm btn--primary" type="button">
-              导入恢复
-            </button>
-            <button id="clearCurrentMonthBtn" class="btn btn--sm btn--danger" type="button">
-              清空当前成员本月
-            </button>
+            <button id="restoreBackupBtn" class="btn btn--sm btn--primary" type="button">导入恢复</button>
+            <button id="clearCurrentMonthBtn" class="btn btn--sm btn--danger" type="button">清空当前成员本月</button>
           </div>
         </section>
 
         <section class="settings-section">
-          <h3>关于与隐私说明</h3>
+          <h3>关于与网络</h3>
           <p id="settingsWeatherInfo" class="small-note">天气缓存状态：待检测</p>
           <button id="forceUpdateAppBtn" class="btn btn--sm" type="button">
-            强制刷新新版程序（不丢排班数据）
+            强制刷新新版程序（不丢排班与待办）
           </button>
           <p class="small-note">
-            版本 v2.0.1 · 公开仓库仅托管空白程序外壳；你的排班、同事名单、排班截图与备忘全部留在本机，不上传任何服务器。
+            版本 v3.0.0 · 脱离 GPT 与代理独立运行；所有数据仅存本机，不上传任何服务器。
           </p>
         </section>
       </div>
@@ -496,6 +537,6 @@
 
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
-    <script type="module" src="./js/app.js?v=201"></script>
+    <script type="module" src="./js/app.js?v=300"></script>
   </body>
 </html>
