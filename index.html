@@ -27,7 +27,31 @@
     <link rel="manifest" href="./manifest.webmanifest" />
     <link rel="apple-touch-icon" href="./assets/apple-touch-icon.png" />
     <link rel="icon" type="image/png" href="./assets/icon-192.png" />
-    <link rel="stylesheet" href="./css/app.css" />
+    <link rel="stylesheet" href="./css/app.css?v=201" />
+    <script>
+      (function () {
+        var TARGET_CACHE = 'shift-hub-v2.0.1';
+        if (!('caches' in window)) return;
+        caches.keys().then(function (keys) {
+          var stale = keys.filter(function (k) {
+            return k.indexOf('shift-hub-') === 0 && k !== TARGET_CACHE;
+          });
+          if (stale.length === 0) return;
+          Promise.all(stale.map(function (k) { return caches.delete(k); })).then(function () {
+            if ('serviceWorker' in navigator) {
+              navigator.serviceWorker.getRegistrations().then(function (regs) {
+                Promise.all(regs.map(function (r) { return r.update(); })).finally(function () {
+                  if (!sessionStorage.getItem('sw_upgraded_201')) {
+                    sessionStorage.setItem('sw_upgraded_201', '1');
+                    location.reload();
+                  }
+                });
+              });
+            }
+          });
+        });
+      })();
+    </script>
   </head>
   <body>
     <main class="app-shell">
@@ -460,8 +484,11 @@
         <section class="settings-section">
           <h3>关于与隐私说明</h3>
           <p id="settingsWeatherInfo" class="small-note">天气缓存状态：待检测</p>
+          <button id="forceUpdateAppBtn" class="btn btn--sm" type="button">
+            强制刷新新版程序（不丢排班数据）
+          </button>
           <p class="small-note">
-            版本 v2.0.0 · 公开仓库仅托管空白程序外壳；你的排班、同事名单、排班截图与备忘全部留在本机，不上传任何服务器。
+            版本 v2.0.1 · 公开仓库仅托管空白程序外壳；你的排班、同事名单、排班截图与备忘全部留在本机，不上传任何服务器。
           </p>
         </section>
       </div>
@@ -469,6 +496,6 @@
 
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
-    <script type="module" src="./js/app.js"></script>
+    <script type="module" src="./js/app.js?v=201"></script>
   </body>
 </html>

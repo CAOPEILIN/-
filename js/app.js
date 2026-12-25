@@ -156,6 +156,7 @@ const els = {
   restoreBackupBtn: document.getElementById('restoreBackupBtn'),
   clearCurrentMonthBtn: document.getElementById('clearCurrentMonthBtn'),
   settingsWeatherInfo: document.getElementById('settingsWeatherInfo'),
+  forceUpdateAppBtn: document.getElementById('forceUpdateAppBtn'),
   toast: document.getElementById('toast')
 };
 
@@ -1058,12 +1059,10 @@ function bindEvents() {
   els.applyBatchImportBtn.addEventListener('click', () => {
     if (!pendingBatchEntries) return;
     const monthKey = formatMonthKey(viewYear, viewMonth);
-    // Replace default placeholder "我" if it has zero shifts and batch introduces a new primary person
-    const firstIsEmptyDefault =
+    const hasOnlyDefaultPlaceholder =
       appState.people.length === 1 &&
       appState.people[0].id === 'me' &&
-      appState.people[0].name === '我' &&
-      Object.keys(appState.people[0].months || {}).length === 0;
+      appState.people[0].name === '我';
 
     let firstPrimaryId = null;
     for (const entry of pendingBatchEntries) {
@@ -1077,8 +1076,10 @@ function bindEvents() {
       bulkSetPersonMonthShifts(appState, person.id, monthKey, entry.days);
     }
 
-    if (firstIsEmptyDefault && firstPrimaryId) {
-      removePerson(appState, 'me');
+    if (firstPrimaryId) {
+      if (hasOnlyDefaultPlaceholder && firstPrimaryId !== 'me') {
+        removePerson(appState, 'me');
+      }
       appState.activePersonId = firstPrimaryId;
     }
 
@@ -1210,6 +1211,24 @@ function bindEvents() {
     showToast(`已清空 ${active.name} ${viewMonth}月`);
   });
 
+  els.forceUpdateAppBtn?.addEventListener('click', async () => {
+    showToast('正在拉取最新版...');
+    try {
+      if ('caches' in window) {
+        const keys = await caches.keys();
+        await Promise.all(keys.map((k) => caches.delete(k)));
+      }
+      if ('serviceWorker' in navigator) {
+        const regs = await navigator.serviceWorker.getRegistrations();
+        await Promise.all(regs.map((r) => r.unregister()));
+      }
+    } catch {
+      // Proceed to reload anyway.
+    }
+    const cleanUrl = `${location.origin}${location.pathname}?v=${Date.now()}`;
+    location.replace(cleanUrl);
+  });
+
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       closeDaySheet();
@@ -1227,11 +1246,19 @@ function bindEvents() {
 }
 
 function registerServiceWorker() {
-  if ('serviceWorker' in navigator) {
-    window.addEventListener('load', () => {
-      navigator.serviceWorker.register('./sw.js').catch(() => {});
-    });
-  }
+  if (!('serviceWorker' in navigator)) return;
+  let reloaded = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (reloaded) return;
+    reloaded = true;
+    location.reload();
+  });
+  window.addEventListener('load', () => {
+    navigator.serviceWorker
+      .register('./sw.js', { updateViaCache: 'none' })
+      .then((reg) => reg.update().catch(() => {}))
+      .catch(() => {});
+  });
 }
 
 bindEvents();

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'shift-hub-v2.0.0';
+const CACHE_NAME = 'shift-hub-v2.0.1';
 const APP_SHELL = [
   './',
   './index.html',
@@ -39,40 +39,67 @@ self.addEventListener('activate', (event) => {
   );
 });
 
+function fetchWithTimeout(request, ms) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('sw-timeout')), ms);
+    fetch(request, { cache: 'no-cache' })
+      .then((res) => {
+        clearTimeout(timer);
+        resolve(res);
+      })
+      .catch((err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+  });
+}
+
 self.addEventListener('fetch', (event) => {
   const { request } = event;
   if (request.method !== 'GET') return;
 
   const url = new URL(request.url);
-  // Never intercept cross-origin weather requests; freshness & timeouts are managed in weather.js.
+  // Never intercept cross-origin weather requests.
   if (url.origin !== self.location.origin) {
     return;
   }
 
-  event.respondWith(
-    caches.match(request).then((cached) => {
-      const networkFetch = fetch(request)
-        .then((response) => {
+  // Static icons & manifest: Cache-First
+  if (url.pathname.includes('/assets/') || url.pathname.endsWith('manifest.webmanifest')) {
+    event.respondWith(
+      caches.match(request, { ignoreSearch: true }).then((cached) => {
+        if (cached) return cached;
+        return fetch(request).then((response) => {
           if (response && response.ok && response.type === 'basic') {
             const copy = response.clone();
             caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
           }
           return response;
-        })
-        .catch(() => null);
+        });
+      })
+    );
+    return;
+  }
 
-      if (cached) {
-        event.waitUntil(networkFetch);
-        return cached;
-      }
-
-      return networkFetch.then((response) => {
-        if (response) return response;
-        if (request.mode === 'navigate') {
-          return caches.match('./index.html');
+  // HTML / CSS / JS: Network-First with fast 1.5s fallback to offline cache
+  // Ensures updates take effect immediately on refresh while preserving airplane-mode instant open.
+  event.respondWith(
+    fetchWithTimeout(request, 1500)
+      .then((response) => {
+        if (response && response.ok && response.type === 'basic') {
+          const copy = response.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
         }
-        return new Response('Offline', { status: 503, statusText: 'Offline' });
-      });
-    })
+        return response;
+      })
+      .catch(() =>
+        caches.match(request, { ignoreSearch: true }).then((cached) => {
+          if (cached) return cached;
+          if (request.mode === 'navigate') {
+            return caches.match('./index.html');
+          }
+          return new Response('Offline', { status: 503, statusText: 'Offline' });
+        })
+      )
   );
 });
